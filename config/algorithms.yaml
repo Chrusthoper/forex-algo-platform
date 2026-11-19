@@ -1,0 +1,55 @@
+# Cada entrada se ejecuta como un proceso independiente:
+#   python -m src.algorithms.runner --config config/algorithms.yaml --only <id>
+#
+# source: "velas" (consume velas de 1 minuto) o "ticks" (consume ticks crudos).
+# params: especificos de cada tipo de algoritmo.
+algorithms:
+  - id: sma_eurusd
+    type: sma_crossover
+    source: velas
+    symbols: [EURUSD]
+    params:
+      fast: 30
+      slow: 120
+      min_gap_pips: 0.3
+      cooldown_bars: 10
+
+  - id: rsi_gbpusd
+    type: rsi_reversion
+    source: velas
+    symbols: [GBPUSD]
+    params:
+      period: 30
+      oversold: 25
+      overbought: 75
+      cooldown_bars: 20
+
+  - id: bollinger_eurusd
+    type: bollinger_breakout
+    source: velas
+    symbols: [EURUSD]
+    params:
+      window: 120
+      num_std: 2.0
+      cooldown_bars: 10
+
+  - id: tick_momentum_eurusd
+    type: tick_momentum
+    source: ticks
+    symbols: [EURUSD]
+    params:
+      window_ticks: 60
+      window_seconds: 120
+      min_ticks: 20
+      threshold_pips: 1.0
+      cooldown_seconds: 120
+      max_spread_pips: 2.5
+
+# Precarga de estado al arrancar (opcional). Permite que ventanas largas
+# (p.ej. SMA 30/120) esten calientes desde el primer minuto. Solo aplica a
+# algoritmos de velas. En produccion se puede desactivar o apuntar a un
+# historico real.
+warmup:
+  enabled: true
+  path: data/sample_candles.csv
+  bars: 300

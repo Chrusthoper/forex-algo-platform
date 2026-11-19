@@ -1,0 +1,33 @@
+# Entorno
+.env
+.env.*
+!.env.example
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+
+# Datos generados y resultados (se recrean con `make data`)
+data/*.csv
+data/*.parquet
+!data/.gitkeep
+results/*
+!results/.gitkeep
+run/*
+!run/.gitkeep
+checkpoints/
+
+# Logs y temporales
+*.log
+*.pid
+.DS_Store
+.idea/
+.vscode/

@@ -1,0 +1,44 @@
+# Backtesting. Los mismos algoritmos que corren en vivo se ejecutan aqui.
+data:
+  path: data/sample_candles.csv
+  format: candles          # candles | ticks
+  symbol: EURUSD
+
+execution:
+  initial_cash: 100000
+  units: 25000
+  spread_pips: 0.8         # coste de cruzar el spread (mitad por lado)
+  slippage_pips: 0.2
+  commission_per_million: 20.0
+  max_position_units: 50000
+  stop_loss_pips: 0        # 0 = desactivado
+  take_profit_pips: 0      # 0 = desactivado
+
+algorithms:
+  - id: sma_bt
+    type: sma_crossover
+    symbol: EURUSD
+    params:
+      fast: 30
+      slow: 120
+      min_gap_pips: 0.3
+      cooldown_bars: 10
+
+  - id: rsi_bt
+    type: rsi_reversion
+    symbol: GBPUSD
+    params:
+      period: 30
+      oversold: 25
+      overbought: 75
+      cooldown_bars: 20
+
+  - id: bollinger_bt
+    type: bollinger_breakout
+    symbol: EURUSD
+    params:
+      window: 120
+      num_std: 2.0
+      cooldown_bars: 10
+
+output_dir: results/backtest

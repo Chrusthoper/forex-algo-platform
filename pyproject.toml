@@ -1,0 +1,24 @@
+[project]
+name = "forex-algo-platform"
+version = "0.1.0"
+description = "Plataforma de trading algoritmico FX sobre Kafka + Spark + Interactive Brokers (paper)"
+requires-python = ">=3.12"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q --strict-markers"
+markers = [
+    "integration: requiere Kafka/Spark en ejecucion",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+extend-exclude = ["data", "results"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
+ignore = ["E501"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["src"]

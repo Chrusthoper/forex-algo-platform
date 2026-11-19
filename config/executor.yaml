@@ -1,0 +1,51 @@
+# Ejecutor de ordenes. Los valores ${VAR:default} se resuelven con variables
+# de entorno del contenedor (ver .env / docker-compose.yml).
+broker: ${BROKER:paper}
+
+symbols: [EURUSD, GBPUSD]
+
+# Unidades (moneda base) por defecto y overrides por id_algoritmo.
+# IB IDEALPRO suele exigir un minimo de 25.000 unidades equivalentes.
+default_units: 25000
+lot_step: 1000
+algo_overrides:
+  sma_eurusd:
+    units: 25000
+  rsi_gbpusd:
+    units: 25000
+  bollinger_eurusd:
+    units: 25000
+  tick_momentum_eurusd:
+    units: 25000
+
+limits:
+  max_position_units: 50000
+  max_order_units: 100000
+  max_notional_usd: 150000
+  max_orders_per_minute: 6
+  cooldown_seconds: 30
+  max_price_deviation_pips: 15
+  max_spread_pips: 3.0
+  max_daily_loss_usd: 1000
+  max_signals_per_day_per_algo: 100
+  max_open_orders: 5
+  max_tick_age_ms: 15000
+  min_units: 1000
+  enforce_market_hours: true
+
+risk:
+  kill_switch_file: ${KILL_SWITCH_FILE:/app/run/KILL}
+  paper_only: true
+
+state:
+  sqlite_path: ${EXECUTOR_DB:/app/run/executor.db}
+
+ib:
+  host: ${IB_HOST:127.0.0.1}
+  port: ${IB_PORT:4002}
+  client_id: ${IB_CLIENT_ID:11}
+  market_data_type: ${IB_MARKET_DATA_TYPE:3}
+
+paper:
+  slippage_pips: 0.2
+  commission_per_million: 20.0

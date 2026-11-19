@@ -1,0 +1,138 @@
+#!/usr/bin/env python3
+"""Smoke test end-to-end contra la plataforma ya levantada.
+
+1) Publica ticks de un minuto ya cerrado y espera la vela en `velas`.
+2) Publica un tick actual y una senal BUY de prueba; espera la orden/fill.
+
+Uso: docker compose run --rm --no-deps ingestor python scripts/smoke_test.py
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import time
+import uuid
+
+from confluent_kafka import Consumer, Producer
+
+from src.common.config import env
+from src.common.contracts import TOPIC_CANDLES, TOPIC_ORDERS, TOPIC_SIGNALS, TOPIC_TICKS
+from src.common.timeutil import floor_minute, now_ms
+
+
+def producer(bootstrap: str) -> Producer:
+    return Producer({"bootstrap.servers": bootstrap, "client.id": "smoke-producer"})
+
+
+def consumer(bootstrap: str, topics: list[str], group: str) -> Consumer:
+    conf = {
+        "bootstrap.servers": bootstrap,
+        "group.id": group,
+        "auto.offset.reset": "earliest",
+        "enable.auto.commit": False,
+    }
+    instance = Consumer(conf)
+    instance.subscribe(topics)
+    return instance
+
+
+def send(prod: Producer, topic: str, value: dict, key: str) -> None:
+    prod.produce(topic, key=key.encode(), value=json.dumps(value).encode())
+    prod.poll(0)
+
+
+def wait_for(cons: Consumer, predicate, timeout: float, label: str):
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        message = cons.poll(1.0)
+        if message is None or message.error():
+            continue
+        try:
+            value = json.loads(message.value().decode())
+        except ValueError:
+            continue
+        if predicate(value):
+            print(f"[OK] {label}: {json.dumps(value, ensure_ascii=False)}")
+            return value
+    raise SystemExit(f"[FALLO] timeout esperando {label} ({timeout}s)")
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--timeout", type=float, default=120.0)
+    parser.add_argument("--skip-orders", action="store_true")
+    args = parser.parse_args(argv)
+
+    bootstrap = env("KAFKA_BOOTSTRAP", "localhost:9092")
+    prod = producer(bootstrap)
+    run_id = uuid.uuid4().hex[:8]
+
+    minute = floor_minute(now_ms()) - 120_000
+    for index in range(10):
+        ts = minute + index * 5_000
+        mid = 1.0850 + index * 0.00002
+        send(
+            prod,
+            TOPIC_TICKS,
+            {"symbol": "EURUSD", "bid": round(mid - 0.00004, 5), "ask": round(mid + 0.00004, 5), "timestamp": ts},
+            "EURUSD",
+        )
+    prod.flush(5)
+    print(f"ticks de prueba enviados para la vela {minute}")
+
+    candle_consumer = consumer(bootstrap, [TOPIC_CANDLES], f"smoke-candles-{run_id}")
+    wait_for(
+        candle_consumer,
+        lambda value: value.get("symbol") == "EURUSD" and int(value.get("inicio", 0)) == minute,
+        args.timeout,
+        "vela generada por Spark",
+    )
+    candle_consumer.close()
+
+    if args.skip_orders:
+        print("[OK] smoke test de velas completado")
+        return 0
+
+    # Tick fresco para la cache de mercado del ejecutor + senal de prueba.
+    now = now_ms()
+    send(
+        prod,
+        TOPIC_TICKS,
+        {"symbol": "EURUSD", "bid": 1.08500, "ask": 1.08520, "timestamp": now},
+        "EURUSD",
+    )
+    prod.flush(5)
+    time.sleep(3)
+
+    signal = {
+        "id_algoritmo": "smoke_test",
+        "symbol": "EURUSD",
+        "signal": "BUY",
+        "precio_referencia": 1.08510,
+        "timestamp": now_ms(),
+    }
+    orders_consumer = consumer(bootstrap, [TOPIC_ORDERS], f"smoke-orders-{run_id}")
+    for attempt in range(5):
+        signal["timestamp"] = now_ms()
+        send(prod, TOPIC_SIGNALS, signal, "EURUSD")
+        prod.flush(5)
+        try:
+            wait_for(
+                orders_consumer,
+                lambda value: value.get("id_algoritmo") == "smoke_test",
+                15,
+                f"orden del ejecutor (intento {attempt + 1})",
+            )
+            print("[OK] smoke test completo")
+            orders_consumer.close()
+            return 0
+        except SystemExit:
+            time.sleep(5)
+
+    orders_consumer.close()
+    raise SystemExit("[FALLO] el ejecutor no proceso la senal de prueba")
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
