@@ -190,15 +190,15 @@ make backtest
 
 ## Resultados reales (walk-forward)
 
-Ejecución `20261125T164628Z` sobre **EURUSD**: 15.692 velas reales de 1 minuto
+Ejecución `20261125T170333Z` sobre **EURUSD**: 15.692 velas reales de 1 minuto
 (Dukascopy, 2026-11-06 → 2026-11-20), 7 folds walk-forward (entrena 3 días,
 evalúa 1 día), costes realistas (spread 0,3 pips medido en ticks, slippage 0,2
 pips, comisión 20 USD/millón, SL 30 / TP 60, tasa libre de riesgo 4 %).
 
 | Algoritmo | Trades | Win rate | Profit factor | Max drawdown | Expectancy | Sharpe | Folds positivos |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| `sma_bt` | 12 | 16,67 % | 0,212 ❌ | −0,26 % | −21,81 USD (−8,28 pips) | −10,22 | 1/7 (14,3 %) |
-| `rsi_bt` | 16 | 62,50 % | 0,845 ❌ | −0,17 % | −3,13 USD (−0,81 pips) | −3,60 | 2/7 (28,6 %) |
+| `sma_bt` | 11 | 18,18 % | 0,277 ❌ | −0,23 % | −16,72 USD (−6,25 pips) | −10,17 | 1/7 (14,3 %) |
+| `rsi_bt` | 15 | 66,67 % | 0,904 ❌ | −0,15 % | −1,92 USD (−0,33 pips) | −3,00 | 3/7 (42,9 %) |
 | `bollinger_bt` | 70 | 24,29 % | 0,551 ❌ | −0,63 % | −6,44 USD (−2,13 pips) | −12,70 | 2/7 (28,6 %) |
 
 **Lectura honesta:** ninguno alcanza el umbral de profit factor ≥ 1,5. El RSI es
@@ -207,7 +207,7 @@ tras costes. Con datos reales y walk-forward, el resultado correcto es este: las
 estrategias de libro no tienen ventaja demostrable en dos semanas de 1 minuto.
 El valor de la entrega es el **proceso** que lo detecta (calidad + out-of-sample),
 no un número inflado. El contraste definitivo es el paper trading con precios
-reales. Informes completos en `results/backtest/20261125T164628Z/`.
+reales. Informes completos en `results/backtest/20261125T170333Z/`.
 
 ---
 
@@ -245,7 +245,7 @@ reales. Informes completos en `results/backtest/20261125T164628Z/`.
 │   ├── fetch_real_data.py       # Dukascopy → data/real/
 │   ├── gen_sample_data.py       # datos sintéticos (demo/CI)
 │   └── smoke_test.py            # prueba end-to-end
-├── tests/                       # 51 tests
+├── tests/                       # 53 tests
 └── docs/                        # arquitectura, contratos, IB, backtesting, runbook
 ```
 

@@ -7,6 +7,7 @@ import pytest
 from src.backtest.engine import ExecutionConfig, Trade
 from src.backtest.metrics import compute_metrics
 from src.backtest.walkforward import (
+    _score,
     expand_grid,
     make_windows,
     run_walkforward,
@@ -124,3 +125,26 @@ def test_metrics_expectancy_profit_factor_and_sharpe():
     )
     assert metrics["sharpe"] is not None
     assert metrics["max_drawdown_pct"] <= 0
+
+
+def test_profit_factor_infinite_without_losses():
+    day = 86_400_000
+    equity = [(START + index * day, 100_000 + index * 100) for index in range(4)]
+    trades = [
+        Trade("EURUSD", "BUY", 10_000, START, 1.0800, START + day, 1.0810, 120.0, 2.0, "s", 10),
+        Trade("EURUSD", "BUY", 10_000, START, 1.0800, START + day, 1.0810, 80.0, 2.0, "s", 10),
+    ]
+    metrics = compute_metrics(equity, trades, 100_000, bars=4, exposure_bars=2)
+    assert metrics["profit_factor"] is None
+    assert metrics["profit_factor_infinite"] is True
+    # Sin pérdidas no puede suspender el umbral: el ratio es infinito.
+    assert metrics["profit_factor_pass"] is True
+    assert _score(metrics, "profit_factor") > 1e8
+
+
+def test_profit_factor_zero_without_trades_is_not_infinite():
+    metrics = compute_metrics([(START, 100_000)], [], 100_000, 1, 0)
+    assert metrics["profit_factor"] is None
+    assert metrics["profit_factor_infinite"] is False
+    assert metrics["profit_factor_pass"] is None
+    assert _score(metrics, "profit_factor") == 0.0

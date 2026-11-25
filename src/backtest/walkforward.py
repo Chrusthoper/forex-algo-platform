@@ -135,6 +135,8 @@ def expand_grid(base: dict[str, Any], grid: dict[str, Any]) -> list[dict[str, An
 
 def _score(metrics: dict[str, Any], objective: str) -> float:
     if objective == "profit_factor":
+        if metrics.get("profit_factor_infinite"):
+            return 1e9
         value = metrics.get("profit_factor")
         return float(value) if value is not None else 0.0
     if objective == "sharpe":
@@ -291,7 +293,15 @@ def stability(folds: list[Fold]) -> dict[str, Any]:
     test_pnls = [fold.test_metrics.get("net_pnl", 0.0) for fold in folds]
     test_pfs = [fold.test_metrics.get("profit_factor") for fold in folds]
     positive = sum(1 for value in test_pnls if value > 0)
-    pf_ok = sum(1 for value in test_pfs if value is not None and value >= 1.5)
+    pf_ok = sum(
+        1
+        for fold in folds
+        if fold.test_metrics.get("profit_factor_infinite")
+        or (
+            fold.test_metrics.get("profit_factor") is not None
+            and fold.test_metrics.get("profit_factor") >= 1.5
+        )
+    )
     train_pfs = [
         fold.train_metrics.get("profit_factor")
         for fold in folds

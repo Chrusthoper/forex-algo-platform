@@ -92,6 +92,10 @@ def compute_metrics(
     # Expectancy del documento: P(win)*avg_win - P(loss)*|avg_loss|.
     expectancy = win_rate * avg_win - loss_rate * abs(avg_loss)
     profit_factor = gross_profit / gross_loss if gross_loss else None
+    # Sin pérdidas el ratio es infinito; se marca aparte para no perder la
+    # información al serializar (JSON no tiene inf) y para que el optimizador
+    # no lo puntúe como 0.
+    profit_factor_infinite = gross_loss == 0 and gross_profit > 0
 
     trade_pips = [_pips(trade) for trade in trades]
     win_pips = [value for value in trade_pips if value > 0]
@@ -127,9 +131,14 @@ def compute_metrics(
         "win_rate_pct": round(win_rate * 100, 2),
         "loss_rate_pct": round(loss_rate * 100, 2),
         "profit_factor": None if profit_factor is None else round(profit_factor, 3),
+        "profit_factor_infinite": profit_factor_infinite,
         "profit_factor_threshold": min_profit_factor,
         "profit_factor_pass": (
-            None if profit_factor is None else bool(profit_factor >= min_profit_factor)
+            True
+            if profit_factor_infinite
+            else None
+            if profit_factor is None
+            else bool(profit_factor >= min_profit_factor)
         ),
         "gross_profit": round(gross_profit, 2),
         "gross_loss": round(gross_loss, 2),

@@ -76,7 +76,7 @@ URLs: Kafka UI <http://localhost:8080>, Spark UI <http://localhost:8081>.
 | `src/tools/monitor.py` | Monitor de `signals`/`orders` | Solo lectura |
 | `config/*.yaml` | Configuración declarativa | Editable sin rebuild |
 | `docker-compose.yml` | Topología, healthchecks, perfiles | Servicio por algoritmo |
-| `tests/` | 51 tests unitarios | `pytest` |
+| `tests/` | 53 tests unitarios | `pytest` |
 | `scripts/fetch_real_data.py` | Dukascopy → `data/real/` | `make data-real` |
 | `scripts/gen_sample_data.py` | CSV sintéticos | Solo demo/CI |
 | `scripts/smoke_test.py` | Prueba end-to-end | Requiere stack levantado |

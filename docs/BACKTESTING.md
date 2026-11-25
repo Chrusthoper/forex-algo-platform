@@ -256,7 +256,7 @@ comportamiento del ejecutor.
 
 ## 7. Resultados de la ejecución real
 
-Ejecución de referencia: `results/backtest/20261125T164628Z/`.
+Ejecución de referencia: `results/backtest/20261125T170333Z/`.
 
 - **Datos**: EURUSD, 15.692 velas reales de 1 minuto de Dukascopy
   (2026-11-06 00:00 → 2026-11-20 21:59 UTC). Calidad: 0 errores, 1 aviso
@@ -269,12 +269,12 @@ Ejecución de referencia: `results/backtest/20261125T164628Z/`.
 
 | Algoritmo | Trades | Win rate | PF | PF ≥ 1,5 | Max DD | Expectancy | Sharpe | Folds positivos |
 |---|---:|---:|---:|:---:|---:|---:|---:|---:|
-| `sma_bt` | 12 | 16,67 % | 0,212 | ❌ | −0,26 % | −21,81 USD | −10,22 | 14,3 % |
-| `rsi_bt` | 16 | 62,50 % | 0,845 | ❌ | −0,17 % | −3,13 USD | −3,60 | 28,6 % |
+| `sma_bt` | 11 | 18,18 % | 0,277 | ❌ | −0,23 % | −16,72 USD | −10,17 | 14,3 % |
+| `rsi_bt` | 15 | 66,67 % | 0,904 | ❌ | −0,15 % | −1,92 USD | −3,00 | 42,9 % |
 | `bollinger_bt` | 70 | 24,29 % | 0,551 | ❌ | −0,63 % | −6,44 USD | −12,70 | 28,6 % |
 
 Conclusión: **ninguna estrategia supera el umbral del documento**. El RSI acierta
-el 62,5 % pero con pérdidas medias mayores que las ganancias; Bollinger opera
+el 66,7 % pero con pérdidas medias mayores que las ganancias; Bollinger opera
 mucho y paga el coste; SMA cruza tarde. El agregado out-of-sample es negativo en
 los tres casos.
 
