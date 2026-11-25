@@ -14,8 +14,8 @@ esquemas exactos, [`CONTRATOS.md`](CONTRATOS.md).
 │                                                                          │
 │  ┌──────────┐   ticks   ┌────────────────────┐   velas   ┌────────────┐  │
 │  │ ingestor │──────────▶│ Spark Streaming    │──────────▶│ algoritmos │  │
-│  │ sim/ib/  │           │ ticks → 1 minuto   │           │ de velas   │  │
-│  │ replay   │           └────────────────────┘           └─────┬──────┘  │
+│  │ replay/  │           │ ticks → 1 minuto   │           │ de velas   │  │
+│  │ ib/sim   │           └────────────────────┘           └─────┬──────┘  │
 │  └────┬─────┘                    │                            │         │
 │       │                          │ (mismo topic)              │         │
 │       │                          ▼                            │         │
@@ -33,9 +33,13 @@ esquemas exactos, [`CONTRATOS.md`](CONTRATOS.md).
 │                                        ▼      ▼                         │
 │                                   paper/IB  Kafka                       │
 │                                                                          │
-│  Kafka (KRaft) · Kafka UI · Spark master/worker · monitor                │
+│  Kafka (KRaft) · Kafka UI · Spark master/worker · monitor · recorder     │
 └──────────────────────────────────────────────────────────────────────────┘
 ```
+
+Fuera del compose, `scripts/fetch_real_data.py` descarga velas y ticks reales de
+Dukascopy a `data/real/`. El backtest consume esos CSV; el replay los publica en
+Kafka. El `recorder` cierra el círculo: historiza el flujo en Parquet.
 
 Todos los procesos son **stateless respecto a Kafka** salvo por:
 - el checkpoint de Spark (en volumen `spark-checkpoints`),
@@ -65,9 +69,14 @@ caen en la misma partición y se procesan en orden).
 
 | Fuente | Clase | Uso |
 |---|---|---|
-| `sim` | `SimulatedSource` | demo sin credenciales; random walk con reversión y cambios de régimen |
+| `replay` | `ReplaySource` | **por defecto**: reproduce `data/real/ticks_recent.csv` (ticks reales de Dukascopy) |
 | `ib` | `IBMarketDataSource` | ticks reales de TWS/IB Gateway **paper** |
-| `replay` | `ReplaySource` | reproduce `data/sample_ticks.csv` a velocidad configurable |
+| `sim` | `SimulatedSource` | solo `make demo`/CI; random walk con reversión |
+
+`src/ingestor/dukascopy.py` implementa el cliente de la fuente histórica:
+conexión HTTPS persistente (keep-alive) por hilo, reintentos, caché `.bi5`,
+decodificación LZMA y descarte de velas de relleno con volumen 0. El mes de la
+URL va indexado desde 0.
 
 Contrato de salida: `ticks {symbol,bid,ask,timestamp}`. La ingesta IB aplica
 `TICK_THROTTLE_MS` para no saturar Kafka y descarta ticks con bid/ask no
@@ -112,9 +121,10 @@ on_tick(tick)     -> list[Signal]
   para no operar sobre historia al arrancar o tras un reinicio.
 
 **Warmup** (`config/algorithms.yaml → warmup`): al arrancar, carga las últimas
-`bars` velas de un CSV y las pasa por `on_candle` sin publicar señales. Permite
-que ventanas largas (SMA 30/120, Bollinger 120) estén calientes desde el primer
-minuto. Solo aplica a algoritmos de velas.
+`bars` velas reales (`data/real/candles/{symbol}_1m.csv`) y las pasa por
+`on_candle` sin publicar señales. Permite que ventanas largas (SMA 30/120,
+Bollinger 120) estén calientes desde el primer minuto. Solo aplica a algoritmos
+de velas y usa velas anteriores al replay (sin lookahead).
 
 Un proceso por algoritmo (`algo-sma`, `algo-rsi`, ...) aísla fallos: si un
 algoritmo se cae, los demás siguen. Además, cada uno tiene su consumer group.
@@ -148,6 +158,31 @@ se sobrescribe el estado local.
 `src/tools/monitor.py` imprime en consola las señales y órdenes en tiempo real.
 Es un consumidor de solo lectura con su propio grupo.
 
+### 2.7 Recorder
+
+`src/tools/recorder.py` consume `ticks` y `velas` y escribe Parquet particionado
+por `topic/symbol/date` en `data/recorded/`.
+
+- Buffer configurable (`RECORDER_FLUSH_SECONDS`, `RECORDER_MAX_ROWS`).
+- Escritura atómica y compresión zstd.
+- Commit de offsets **después** del volcado: at-least-once.
+- El nombre incluye el rango de offsets para no duplicar bloques ya escritos.
+- Sirve para auditar el flujo y para backtests con datos capturados por la
+  propia plataforma.
+
+### 2.8 Backtesting
+
+`src/backtest/` separa responsabilidades:
+
+| Módulo | Responsabilidad |
+|---|---|
+| `data.py` | carga CSV, plantilla `{symbol}`, reconstrucción de mid desde BID |
+| `quality.py` | duplicados, orden, huecos, OHLC, velas planas, outliers, spread |
+| `engine.py` | ejecución event-driven sin lookahead, costes y stops |
+| `metrics.py` | win rate, PF, drawdown, expectancy, Sharpe/Sortino/Calmar |
+| `walkforward.py` | rejilla fija, folds train/test, agregado out-of-sample |
+| `run.py` | CLI, informes y aborto por calidad |
+
 ---
 
 ## 3. Decisiones de diseño
@@ -162,8 +197,12 @@ Es un consumidor de solo lectura con su propio grupo.
 | SQLite para estado | Redis/Postgres | cero dependencias extra para demo; suficiente y durable |
 | Broker `paper` interno | exigir IB siempre | demo inmediata sin credenciales |
 | Dos brokers tras una interfaz | acoplar a IB | tests y desarrollo sin red |
-| Warmup desde CSV | esperar horas | demos y validación inmediata |
+| Datos reales por defecto | simulador | conclusiones defendibles; el sintético queda para CI/demo |
+| Dukascopy histórico | comprar datos / APIs con clave | gratis, bid/ask real, reproducible |
+| Velas BID + spread/2 | descargar ASK (503 frecuente) | una sola fuente fiable; el spread se mide en ticks |
 | Backtest event-driven propio | vectorbt/backtrader | control exacto de costes y semántica, sin lookahead |
+| Walk-forward con rejilla fija | optimización libre | reduce overfitting y data snooping |
+| Calidad que aborta | limpiar silenciosamente | evita resultados sobre datos corruptos |
 
 ---
 
@@ -189,8 +228,8 @@ Camino natural si el proyecto crece:
    (hoy el ejecutor es singleton por diseño).
 5. **Observabilidad**: exponer métricas Prometheus (latencia, señales/min,
    rechazos por motivo, PnL) y alertas.
-6. **Datos**: sustituir sintéticos por históricos reales y añadir validación de
-   calendario de mercado.
+6. **Datos**: ampliar el histórico, añadir más símbolos y un calendario de
+   mercado exacto (hoy se aproxima con el horario Forex).
 
 ---
 
@@ -201,6 +240,9 @@ Camino natural si el proyecto crece:
   rediseñar el estado.
 - **Reloj**: todo depende de timestamps UTC; desfases grandes provocan rechazos
   por `stale_market_data` o señales ignoradas.
-- **Datos sintéticos**: el simulador no reproduce spreads ni huecos reales.
+- **Dukascopy rate-limited**: ~10–20 s por fichero nuevo; la descarga inicial
+  tarda y debe cachearse.
+- **Velas BID**: el spread se modela con el medido en ticks; no captura su
+  variación intra-minuto.
 - **IB no probado en vivo**: falta validación con credenciales demo.
 - **Sin autenticación** en Kafka UI ni Spark UI: solo para local.

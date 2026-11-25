@@ -54,6 +54,8 @@ class Message:
     value: dict[str, Any]
     _raw: Any
     _consumer: Consumer
+    partition: int = 0
+    offset: int = 0
 
     def commit(self) -> None:
         self._consumer.commit(message=self._raw, asynchronous=False)
@@ -101,7 +103,15 @@ class JsonConsumer:
             self._consumer.commit(message=raw, asynchronous=False)
             return None
         key = raw.key().decode("utf-8") if raw.key() else None
-        return Message(raw.topic(), key, data, raw, self._consumer)
+        return Message(
+            raw.topic(),
+            key,
+            data,
+            raw,
+            self._consumer,
+            partition=raw.partition(),
+            offset=raw.offset(),
+        )
 
     def close(self) -> None:
         try:

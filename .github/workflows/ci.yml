@@ -58,8 +58,13 @@ jobs:
       - name: Construir imágenes
         run: docker compose build
 
-      - name: Levantar stack
-        run: docker compose up -d
+      - name: Backtest sintético (valida calidad + métricas)
+        run: |
+          docker compose run --rm --no-deps ingestor             python scripts/gen_sample_data.py --out-dir data
+          docker compose run --rm --no-deps ingestor             python -m src.backtest.run --config config/backtest.yaml             --data data/sample_candles.csv --symbol EURUSD --no-walk-forward
+
+      - name: Levantar stack (demo sintético)
+        run: INGEST_SOURCE=sim docker compose up -d
 
       - name: Esperar servicios
         run: |

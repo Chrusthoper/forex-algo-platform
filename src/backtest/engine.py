@@ -25,6 +25,8 @@ class ExecutionConfig:
     max_position_units: float = 50_000.0
     stop_loss_pips: float = 0.0
     take_profit_pips: float = 0.0
+    risk_free_rate: float = 0.0
+    min_profit_factor: float = 1.5
 
     @classmethod
     def from_dict(cls, cfg: dict) -> ExecutionConfig:
@@ -37,6 +39,8 @@ class ExecutionConfig:
             max_position_units=float(cfg.get("max_position_units", 50_000)),
             stop_loss_pips=float(cfg.get("stop_loss_pips", 0.0)),
             take_profit_pips=float(cfg.get("take_profit_pips", 0.0)),
+            risk_free_rate=float(cfg.get("risk_free_rate", 0.0)),
+            min_profit_factor=float(cfg.get("min_profit_factor", 1.5)),
         )
 
 
@@ -72,6 +76,7 @@ class BacktestEngine:
         symbol: str,
         candles: list[Candle],
         config: ExecutionConfig,
+        warmup: list[Candle] | None = None,
     ) -> None:
         if not candles:
             raise ValueError("no hay velas para el backtest")
@@ -79,6 +84,7 @@ class BacktestEngine:
         self.symbol = normalize_symbol(symbol)
         self.candles = candles
         self.config = config
+        self.warmup = warmup or []
         self.units = min(abs(config.units), abs(config.max_position_units))
         self.pip = pip_size(self.symbol)
 
@@ -94,6 +100,11 @@ class BacktestEngine:
 
     # ------------------------------------------------------------------ public
     def run(self) -> BacktestResult:
+        # Warmup: el algoritmo ve historia previa, pero no se opera con ella.
+        for candle in self.warmup:
+            if candle.symbol == self.symbol:
+                self.algo.on_candle(candle)
+
         pending: Signal | None = None
         for index, candle in enumerate(self.candles):
             if candle.symbol != self.symbol:
@@ -130,6 +141,8 @@ class BacktestEngine:
             len(self.candles),
             self.exposure_bars,
             benchmark_return_pct=(self.candles[-1].close / self.candles[0].close - 1.0) * 100.0,
+            risk_free_rate=self.config.risk_free_rate,
+            min_profit_factor=self.config.min_profit_factor,
         )
         return BacktestResult(
             algo_id=self.algo.id,

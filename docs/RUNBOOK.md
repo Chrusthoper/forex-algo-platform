@@ -8,9 +8,12 @@ ver [`ARQUITECTURA.md`](ARQUITECTURA.md).
 ## 1. Arranque y parada
 
 ```bash
-# Arranque estándar (simulador + broker paper)
-make init        # solo la primera vez
+# Arranque estándar (ticks REALES en replay + broker paper)
+make data-real   # solo la primera vez (o al ampliar histórico)
 make up
+
+# Arranque sin red / docencia (datos sintéticos)
+make demo
 
 # Arranque con IB demo
 make up-ib
@@ -26,7 +29,22 @@ make down
 make reset
 ```
 
-`make reset` **no** borra los CSV de `data/`; se regeneran con `make data`.
+`make reset` **no** borra los datos de `data/`: los sintéticos se regeneran con
+`make data` y los reales con `make data-real` (la caché `.bi5` evita
+re-descargar lo que ya existe).
+
+### 1.1 Datos reales
+
+```bash
+make data-real                          # 15 días de velas + 6 h de ticks
+make data-real REAL_DAYS=30 REAL_REPLAY_HOURS=12
+ls data/real/candles data/real/ticks
+cat data/real/metadata.json             # rango, conteos, spread y calidad
+```
+
+Si falla un día concreto (Dukascopy devuelve 503 o tarda), vuelve a ejecutar el
+comando: solo descarga lo que falte. El backtest abortará si queda un hueco
+inesperado en horario de mercado.
 
 ---
 
@@ -49,6 +67,9 @@ make consume-signals
 docker compose exec kafka /opt/kafka/bin/kafka-console-consumer.sh \
   --bootstrap-server localhost:9092 --topic orders --max-messages 5
 
+# ¿El recorder está historizando?
+make recorded
+
 # Prueba end-to-end (tick → vela → señal → orden)
 make smoke
 ```
@@ -66,6 +87,7 @@ make logs-candles         # Spark master/worker/candles
 docker compose logs -f --tail=100 executor
 docker compose logs -f --tail=100 algo-sma algo-rsi algo-bollinger algo-momentum
 docker compose logs -f --tail=100 ingestor
+docker compose logs -f --tail=100 recorder
 ```
 
 Con `LOG_FORMAT=json` los logs son JSON line-delimited, con `service`, `level`,
@@ -200,13 +222,45 @@ docker compose logs spark-worker | grep -i "successfully registered"
 5. ¿Kill switch? `ls run/KILL`.
 6. ¿Estado inconsistente? `sqlite3 run/executor.db "select * from positions;"`.
 
-### 6.6 IB no conecta
+### 6.6 Datos reales incompletos
+
+Síntomas: `quality.py` aborta con `unexpected_gaps`, `invalid_candle_rows` o
+`duplicate_timestamps`; el backtest no arranca.
+
+```bash
+cat data/real/metadata.json | jq '.quality'
+# Reintentar solo lo que falta (la caché conserva lo descargado)
+make data-real
+# Inspección sin abortar (deja constancia en data_quality.json)
+docker compose run --rm --no-deps ingestor python -m src.backtest.run \
+  --config config/backtest.yaml --no-strict-quality
+```
+
+Causas típicas: un día con 503, un festivo con hueco real (revisar calendario),
+o mezclar CSV de zonas horarias distintas (todo debe ser UTC).
+
+### 6.7 Recorder sin ficheros
+
+```bash
+make recorded
+docker compose logs --tail=100 recorder
+ls -R data/recorded | head
+```
+
+- Si no hay ticks/velas, el problema está antes (ingesta/Spark).
+- Si `RECORDER_ENABLED=false`, el proceso sale de inmediato.
+- Con `RECORDER_OFFSET_RESET=latest` solo captura lo que llegue tras arrancar;
+  usa `earliest` para recuperar el topic.
+- Los ficheros se escriben cada `RECORDER_FLUSH_SECONDS` o al llegar a
+  `RECORDER_MAX_ROWS`.
+
+### 6.8 IB no conecta
 
 Ver [`IB_DEMO.md`](IB_DEMO.md#7-diagnóstico). Causas típicas: sesión cerrada,
 API deshabilitada, puerto incorrecto, `IB_CLIENT_ID` duplicado, cuenta real en
 lugar de paper.
 
-### 6.7 Discrepancia de posiciones
+### 6.9 Discrepancia de posiciones
 
 Con `BROKER=ib`, al reiniciar el executor reconcilia desde IB y sobrescribe
 SQLite. Con `BROKER=paper`, la fuente de verdad es SQLite:
@@ -217,6 +271,28 @@ sqlite3 run/executor.db "select * from positions;"
 # Si hay que corregir a mano, hazlo con el executor parado y documenta el cambio.
 docker compose start executor
 ```
+
+### 6.10 Checkpoint de Spark corrupto tras reiniciar
+
+Síntoma en `docker compose logs candles`:
+
+```
+java.io.FileNotFoundException: File file:/checkpoints/candles/state/0/2/1.delta does not exist
+```
+
+Spark guarda el estado del streaming en el volumen `spark-checkpoints`. Si el
+proceso se paró a mitad de un commit, el checkpoint queda inconsistente. No es
+un problema de datos: se borra solo el checkpoint y el job reprocesa desde
+`latest`.
+
+```bash
+docker compose stop candles
+docker compose rm -f candles
+docker volume rm forex-algo_spark-checkpoints
+docker compose up -d candles
+```
+
+No borra `data/`, `run/` ni `results/`. Solo se pierden las ventanas en curso.
 
 ---
 
@@ -229,6 +305,8 @@ Qué merece la pena conservar:
 | `config/` | configuración | sí (Git) |
 | `run/executor.db` | estado, órdenes, PnL | backup, no Git |
 | `results/backtest/` | informes | backup opcional, no Git |
+| `data/real/` | velas y ticks reales | regenerables/cacheados, no Git |
+| `data/recorded/` | Parquet historizado | backup si se usa para investigación |
 | `data/*.csv` | datos sintéticos | regenerables |
 | volúmenes Kafka/Spark | topics/checkpoints | efímeros en demo |
 

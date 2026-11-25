@@ -78,6 +78,15 @@ def main(argv: list[str] | None = None) -> int:
             {"symbol": "EURUSD", "bid": round(mid - 0.00004, 5), "ask": round(mid + 0.00004, 5), "timestamp": ts},
             "EURUSD",
         )
+    # Un tick "ahora" avanza el watermark de Spark: sin él, la ventana de la
+    # vela de prueba (que termina ~1 minuto antes de ahora) no se cierra.
+    now = now_ms()
+    send(
+        prod,
+        TOPIC_TICKS,
+        {"symbol": "EURUSD", "bid": 1.08500, "ask": 1.08520, "timestamp": now},
+        "EURUSD",
+    )
     prod.flush(5)
     print(f"ticks de prueba enviados para la vela {minute}")
 

@@ -51,7 +51,8 @@ Contratos detallados: [`CONTRATOS.md`](CONTRATOS.md).
 
 Requisitos:
 
-- Frecuencia recomendada: 1–10 ticks/s por símbolo. El simulador usa 2 Hz.
+- Frecuencia recomendada: 1–10 ticks/s por símbolo. El replay real usa la
+  velocidad histórica escalada (`REPLAY_SPEED`); el simulador de demo usa 2 Hz.
 - `bid > 0`, `ask >= bid`, ambos finitos.
 - `timestamp` de recepción en ms.
 
@@ -77,7 +78,7 @@ Alternativas ya incluidas:
 ```bash
 # replay de un CSV
 docker compose run --rm --no-deps ingestor \
-  python -m src.ingestor.main --source replay --file data/sample_ticks.csv --speed 120
+  python -m src.ingestor.main --source replay --file data/real/ticks_recent.csv --speed 120
 ```
 
 Si tu fuente no es un CSV, implementa una clase con `run(publish, stop)` como
@@ -169,7 +170,8 @@ trazabilidad):
 2. Añádela a `config/algorithms.yaml`.
 3. Añade un servicio en `docker-compose.yml` copiando `algo-sma`.
 4. Tests en `tests/test_algorithms.py`.
-5. Entrada en `config/backtest.yaml`.
+5. Entrada en `config/backtest.yaml` (datos reales en
+   `data/real/candles/{symbol}_1m.csv`).
 6. `make test && make lint && make smoke`.
 
 Ventajas: warmup, backtest, métricas y despliegue ya resueltos.

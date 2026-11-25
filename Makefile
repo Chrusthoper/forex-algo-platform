@@ -2,20 +2,26 @@ SHELL := /bin/bash
 COMPOSE := docker compose
 APP := $(COMPOSE) run --rm --no-deps ingestor
 
+REAL_DAYS ?= 15
+REAL_REPLAY_HOURS ?= 6
+REAL_WORKERS ?= 2
+REAL_DIR := data/real
+
 .DEFAULT_GOAL := help
 
-.PHONY: help init env build data up up-ib down restart ps logs logs-candles \
-        topics consume-ticks consume-velas consume-signals test lint fmt backtest \
-        backtest-quick smoke clean reset
+.PHONY: help env build data data-real real-check up up-ib demo down restart ps logs \
+        logs-candles topics consume-ticks consume-velas consume-signals test lint fmt \
+        backtest backtest-demo backtest-quick smoke recorded clean reset
 
 help:
 	@echo "forex-algo-platform"
 	@echo ""
-	@echo "  make init            crea .env, genera datos de ejemplo y construye imagenes"
-	@echo "  make up              levanta toda la plataforma (simulador + broker paper)"
+	@echo "  make data-real       descarga 15 días de velas + 6 h de ticks REALES"
+	@echo "  make up              levanta la plataforma con replay de ticks reales"
+	@echo "  make demo            levanta la plataforma con datos sinteticos"
 	@echo "  make up-ib           levanta con IB Gateway paper + ingesta/ejecucion en IB"
 	@echo "  make down            detiene los contenedores"
-	@echo "  make reset           borra contenedores, volumenes y estado (no los CSV)"
+	@echo "  make reset           borra contenedores, volumenes y estado (no los datos)"
 	@echo "  make ps              estado de los servicios"
 	@echo "  make logs            logs de todos los servicios"
 	@echo "  make logs-candles    logs del job de Spark"
@@ -23,14 +29,14 @@ help:
 	@echo "  make consume-velas   muestra 5 velas del topico velas"
 	@echo "  make test            ejecuta pytest en el contenedor"
 	@echo "  make lint            ejecuta ruff"
-	@echo "  make backtest        backtesting con config/backtest.yaml"
+	@echo "  make backtest        walk-forward sobre datos reales (config/backtest.yaml)"
+	@echo "  make backtest-demo   backtest simple sobre datos sinteticos"
+	@echo "  make recorded        resume los Parquet historizados por el recorder"
 	@echo "  make smoke           prueba end-to-end contra la plataforma levantada"
-	@echo "  make data            regenera los CSV sinteticos"
+	@echo "  make data            regenera los CSV sinteticos (demo/CI)"
 	@echo ""
 	@echo "  Kafka UI:   http://localhost:8080"
 	@echo "  Spark UI:   http://localhost:8081"
-
-init: env data build
 
 env:
 	@test -f .env || (cp .env.example .env && echo "Creado .env a partir de .env.example")
@@ -38,13 +44,31 @@ env:
 build:
 	$(COMPOSE) build
 
+# --- datos -------------------------------------------------------------------
 data: build
 	$(APP) python scripts/gen_sample_data.py --out-dir data
 
-up: env data
-	$(COMPOSE) up -d --build
+data-real: build
+	$(APP) python scripts/fetch_real_data.py \
+		--mode both --days $(REAL_DAYS) --replay-hours $(REAL_REPLAY_HOURS) \
+		--workers $(REAL_WORKERS) --out $(REAL_DIR)
 
-up-ib: env data
+real-check:
+	@test -s $(REAL_DIR)/ticks_recent.csv || \
+		(echo "ERROR: falta $(REAL_DIR)/ticks_recent.csv"; \
+		 echo "Ejecuta 'make data-real' (datos reales) o 'make demo' (sintetico)."; exit 1)
+	@test -s $(REAL_DIR)/candles/EURUSD_1m.csv || \
+		(echo "ERROR: faltan velas reales en $(REAL_DIR)/candles/"; \
+		 echo "Ejecuta 'make data-real'."; exit 1)
+
+# --- plataforma --------------------------------------------------------------
+up: env real-check
+	INGEST_SOURCE=replay BROKER=paper $(COMPOSE) up -d --build
+
+demo: env data
+	INGEST_SOURCE=sim $(COMPOSE) up -d --build
+
+up-ib: env
 	INGEST_SOURCE=ib BROKER=ib IB_HOST=ib-gateway IB_PORT=4004 $(COMPOSE) --profile ib up -d --build
 
 down:
@@ -76,6 +100,7 @@ consume-velas:
 consume-signals:
 	$(COMPOSE) exec kafka /opt/kafka/bin/kafka-console-consumer.sh --bootstrap-server localhost:9092 --topic signals --from-beginning --max-messages 5
 
+# --- calidad -----------------------------------------------------------------
 test: build
 	$(APP) pytest
 
@@ -85,14 +110,24 @@ lint: build
 fmt: build
 	$(APP) ruff format src tests scripts
 
-backtest: build
+# --- backtesting -------------------------------------------------------------
+backtest: build real-check
 	$(APP) python -m src.backtest.run --config config/backtest.yaml
 
+backtest-demo: build
+	$(APP) python -m src.backtest.run --config config/backtest.yaml \
+		--data data/sample_candles.csv --symbol EURUSD --no-walk-forward
+
 backtest-quick: build
-	$(APP) python -m src.backtest.run --config config/backtest.yaml --data data/sample_candles.csv --algo sma_bt
+	$(APP) python -m src.backtest.run --config config/backtest.yaml \
+		--data data/sample_candles.csv --algo sma_bt --no-walk-forward
 
 smoke: build
 	$(APP) python scripts/smoke_test.py
+
+recorded:
+	@find data/recorded -name '*.parquet' -printf '%p %s bytes\n' 2>/dev/null | sort | tail -20
+	@find data/recorded -name '*.parquet' 2>/dev/null | wc -l | xargs -I{} echo "{} ficheros Parquet"
 
 clean:
 	$(COMPOSE) down -v

@@ -1,18 +1,27 @@
-# Backtesting. Los mismos algoritmos que corren en vivo se ejecutan aqui.
+# Backtesting sobre datos REALES de mercado.
+#
+# Los CSV se generan con `make data-real` (Dukascopy). La ruta admite {symbol}
+# para usar un fichero por par. El sintético queda para `make demo`/CI.
 data:
-  path: data/sample_candles.csv
-  format: candles          # candles | ticks
+  path: data/real/candles/{symbol}_1m.csv
+  format: candles            # candles | ticks
   symbol: EURUSD
+  # Dukascopy publica velas BID. Se reconstruye el mid sumando spread/2 para
+  # que el motor aplique el cruce del spread una sola vez.
+  price_basis: bid           # bid | mid
+  strict_quality: true       # aborta si el informe de calidad tiene errores
 
 execution:
   initial_cash: 100000
   units: 25000
-  spread_pips: 0.8         # coste de cruzar el spread (mitad por lado)
+  spread_pips: 0.3           # mediana medida en ticks reales (p95 = 0.6)
   slippage_pips: 0.2
   commission_per_million: 20.0
   max_position_units: 50000
-  stop_loss_pips: 0        # 0 = desactivado
-  take_profit_pips: 0      # 0 = desactivado
+  stop_loss_pips: 30         # 0 = desactivado
+  take_profit_pips: 60       # 0 = desactivado
+  risk_free_rate: 0.04       # tasa libre de riesgo anual (4%): T-Bills/CETES
+  min_profit_factor: 1.5     # umbral del documento del curso
 
 algorithms:
   - id: sma_bt
@@ -26,7 +35,7 @@ algorithms:
 
   - id: rsi_bt
     type: rsi_reversion
-    symbol: GBPUSD
+    symbol: EURUSD
     params:
       period: 30
       oversold: 25
@@ -40,5 +49,29 @@ algorithms:
       window: 120
       num_std: 2.0
       cooldown_bars: 10
+
+# Walk-forward: optimiza en `train_bars` y evalúa SOLO en `test_bars`.
+# La rejilla es fija y pequeña para limitar el data snooping. El resultado
+# agregado que se publica es out-of-sample.
+walkforward:
+  enabled: true
+  train_bars: 4320           # 3 días de velas de 1 minuto
+  test_bars: 1440            # 1 día
+  step_bars: 1440
+  warmup_bars: 300
+  min_trades: 3
+  objective: profit_factor   # profit_factor | net_pnl | sharpe | expectancy
+  param_grid:
+    sma_crossover:
+      fast: [15, 30, 50]
+      slow: [90, 120, 180]
+      min_gap_pips: [0.2, 0.5]
+    rsi_reversion:
+      period: [14, 30]
+      oversold: [20, 25, 30]
+      overbought: [70, 75, 80]
+    bollinger_breakout:
+      window: [60, 120]
+      num_std: [1.8, 2.0, 2.5]
 
 output_dir: results/backtest

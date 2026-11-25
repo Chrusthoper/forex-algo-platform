@@ -29,10 +29,7 @@ def _warmup(algorithms, warmup: dict) -> None:
         return
     path = str(warmup.get("path", "data/sample_candles.csv"))
     bars = int(warmup.get("bars", 300))
-    if not Path(path).exists():
-        logger.warning("warmup activado pero no existe %s; se omite", path)
-        return
-    from src.backtest.data import load_candles
+    from src.backtest.data import load_candles, resolve_path
 
     cache: dict[str, list] = {}
     for algo in algorithms:
@@ -41,7 +38,14 @@ def _warmup(algorithms, warmup: dict) -> None:
         fed = 0
         for symbol in algo.symbols:
             if symbol not in cache:
-                candles = load_candles(path, symbol)
+                symbol_path = resolve_path(path, symbol)
+                if not Path(symbol_path).exists():
+                    logger.warning(
+                        "warmup: no existe %s; %s arrancará en frío", symbol_path, algo.id
+                    )
+                    cache[symbol] = []
+                    continue
+                candles = load_candles(symbol_path, symbol)
                 cutoff = now_ms()
                 cache[symbol] = [candle for candle in candles if candle.inicio < cutoff][-bars:]
             for candle in cache[symbol]:

@@ -47,9 +47,8 @@ algorithms:
 
 # Precarga de estado al arrancar (opcional). Permite que ventanas largas
 # (p.ej. SMA 30/120) esten calientes desde el primer minuto. Solo aplica a
-# algoritmos de velas. En produccion se puede desactivar o apuntar a un
-# historico real.
+# algoritmos de velas y usa velas REALES (Dukascopy) anteriores al replay.
 warmup:
   enabled: true
-  path: data/sample_candles.csv
+  path: data/real/candles/{symbol}_1m.csv
   bars: 300

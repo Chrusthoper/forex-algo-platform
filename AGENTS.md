@@ -8,13 +8,17 @@ cambios **sin credenciales externas** y sin romper los contratos de eventos.
 
 ## 1. Qué es este proyecto
 
-Plataforma de trading algorítmico FX en modo **demo**:
+Plataforma de trading algorítmico FX en modo **demo/paper**, con **datos reales**
+por defecto:
 
 ```
-IB paper / simulador / replay  →  Kafka `ticks`
-                               →  Spark Structured Streaming  →  Kafka `velas`
-                               →  algoritmos (velas o ticks)   →  Kafka `signals`
-                               →  executor (riesgo + dedupe)   →  órdenes paper/IB + Kafka `orders`
+Dukascopy (velas 1m)  →  backtesting + walk-forward
+Dukascopy (ticks)     →  replay  ─┐
+IB paper (ticks RT)   ────────────┴→  Kafka `ticks`
+                                    →  Spark Structured Streaming → Kafka `velas`
+                                    →  algoritmos (velas/ticks)   → Kafka `signals`
+                                    →  executor (riesgo + dedupe) → paper/IB + `orders`
+Kafka `ticks`+`velas` →  recorder  →  data/recorded/**/*.parquet
 ```
 
 Regla de oro: **nunca producción**. El código bloquea puertos 4001/4003/7496 y
@@ -25,14 +29,14 @@ exige `IB_ACCOUNT_MODE=paper`. No elimines esas guardas.
 ## 2. Arranque en 60 segundos
 
 ```bash
-make init      # .env + datos sintéticos + imágenes
-make up        # stack completo (simulador + broker paper)
-make smoke     # verificación end-to-end
+make data-real   # descarga velas + ticks REALES de Dukascopy (varios minutos)
+make up          # stack completo con replay real + broker paper + recorder
+make smoke       # verificación end-to-end
 ```
 
-No hay Python 3.12 ni Java en el host: **todo se ejecuta en Docker**. Los
-comandos `make test`, `make lint`, `make backtest` ya envuelven `docker compose
-run`.
+Sin red o para CI: `make demo` (datos sintéticos). No hay Python 3.12 ni Java en
+el host: **todo se ejecuta en Docker**. Los comandos `make test`, `make lint`,
+`make backtest` ya envuelven `docker compose run`.
 
 URLs: Kafka UI <http://localhost:8080>, Spark UI <http://localhost:8081>.
 
@@ -47,10 +51,11 @@ URLs: Kafka UI <http://localhost:8080>, Spark UI <http://localhost:8081>.
 | `src/common/config.py` | YAML + expansión `${VAR:default}` | Usado por todos los servicios |
 | `src/common/kafka_io.py` | Producer/Consumer JSON con commit manual | `enable.auto.commit=false` |
 | `src/common/candles.py` | Agregador tick→vela (tests/backtest) | Misma definición que Spark |
-| `src/ingestor/main.py` | CLI de ingesta (`sim`, `ib`, `replay`) | Punto de entrada del contenedor |
-| `src/ingestor/sim_source.py` | Random walk con reversión | Modo por defecto, sin credenciales |
+| `src/ingestor/main.py` | CLI de ingesta (`replay`, `ib`, `sim`) | Punto de entrada del contenedor |
+| `src/ingestor/dukascopy.py` | Descarga/decodifica velas y ticks `.bi5` reales | Cliente HTTPS keep-alive; caché |
+| `src/ingestor/replay_source.py` | Reproduce un CSV de ticks reales contra Kafka | `--file`, `--speed`, `--loop` |
 | `src/ingestor/ib_source.py` | Ticks desde TWS/IB Gateway | Requiere cuenta demo |
-| `src/ingestor/replay_source.py` | Reproduce un CSV contra Kafka | `--file`, `--speed`, `--loop` |
+| `src/ingestor/sim_source.py` | Random walk con reversión | Solo `make demo`/CI |
 | `src/ingestor/broker_guard.py` | Guardas paper-only | No relajar |
 | `src/spark/candles_job.py` | Spark Streaming: ticks→velas | **Python 3.8 compatible** (imagen Spark) |
 | `src/algorithms/base.py` | Interfaz `Algorithm` | `on_candle` / `on_tick` |
@@ -63,13 +68,17 @@ URLs: Kafka UI <http://localhost:8080>, Spark UI <http://localhost:8081>.
 | `src/executor/state.py` | SQLite: dedupe, órdenes, posiciones, PnL | Persistente en `run/` |
 | `src/executor/market.py` | Cache de ticks en hilo aparte | Grupo consumer único |
 | `src/backtest/engine.py` | Motor event-driven sin lookahead | Señal→apertura siguiente |
-| `src/backtest/metrics.py` | Sharpe, Sortino, drawdown, PF... | |
+| `src/backtest/quality.py` | Duplicados, orden, huecos, OHLC, velas planas, outliers, spread | Aborta si hay errores |
+| `src/backtest/metrics.py` | Win rate, PF, drawdown, expectancy, Sharpe con rf | Fórmulas del curso |
+| `src/backtest/walkforward.py` | Rejilla fija + evaluación out-of-sample | Anti-overfitting |
 | `src/backtest/run.py` | CLI de backtesting | `config/backtest.yaml` |
+| `src/tools/recorder.py` | Histórico Parquet de ticks/velas | At-least-once |
 | `src/tools/monitor.py` | Monitor de `signals`/`orders` | Solo lectura |
 | `config/*.yaml` | Configuración declarativa | Editable sin rebuild |
 | `docker-compose.yml` | Topología, healthchecks, perfiles | Servicio por algoritmo |
-| `tests/` | 29 tests unitarios | `pytest` |
-| `scripts/gen_sample_data.py` | CSV sintéticos | Salida en `data/` (gitignored) |
+| `tests/` | 51 tests unitarios | `pytest` |
+| `scripts/fetch_real_data.py` | Dukascopy → `data/real/` | `make data-real` |
+| `scripts/gen_sample_data.py` | CSV sintéticos | Solo demo/CI |
 | `scripts/smoke_test.py` | Prueba end-to-end | Requiere stack levantado |
 
 ---
@@ -81,7 +90,8 @@ URLs: Kafka UI <http://localhost:8080>, Spark UI <http://localhost:8081>.
 2. **`symbol`**: 6 letras mayúsculas sin separadores (`EURUSD`). Usa
    `normalize_symbol()`; nunca compares strings sin normalizar.
 3. **Precio de vela**: mid `(bid + ask) / 2`, calculado en Spark y en
-   `CandleBuilder`. Si cambias uno, cambia el otro.
+   `CandleBuilder`. Si cambias uno, cambia el otro. Las velas históricas de
+   Dukascopy son BID: el backtest les suma `spread/2` (`price_basis: bid`).
 4. **Semántica de señal**: `BUY` = posición objetivo `+units`, `SELL` =
    `-units`. No es una orden de compra/venta incremental. El ejecutor calcula
    `delta = target - position` y no opera si `|delta| < min_units`.
@@ -98,6 +108,12 @@ URLs: Kafka UI <http://localhost:8080>, Spark UI <http://localhost:8081>.
    (el runner lo rechaza).
 10. **Idempotencia**: el ejecutor deduplica por hash de la señal. No introduzcas
     aleatoriedad en el contenido de las señales.
+11. **Datos reales por defecto**: `make up` usa `data/real/ticks_recent.csv`.
+    El sintético es solo `make demo`/CI. No cambies los defaults a `sim`.
+12. **Calidad antes que resultado**: el backtest debe abortar ante errores de
+    `quality.py`. No desactives `strict_quality` para "que pase".
+13. **Sin fuga de información en walk-forward**: el tramo test no puede influir
+    en la elección de parámetros del tramo train.
 
 ---
 
@@ -118,6 +134,10 @@ docker compose up -d --force-recreate executor
 # 5. Verificar
 docker compose logs -f --tail=100 executor
 make smoke
+
+# 6. Backtest real (si hay datos)
+make backtest
+make recorded
 ```
 
 **Importante**: `config/`, `data/`, `results/` y `run/` están montados como

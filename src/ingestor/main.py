@@ -6,8 +6,9 @@ import argparse
 import logging
 import signal
 import threading
+from pathlib import Path
 
-from src.common.config import env, env_float, env_int, env_list
+from src.common.config import env, env_bool, env_float, env_int, env_list
 from src.common.contracts import TOPIC_TICKS, Tick, normalize_symbol
 from src.common.kafka_io import JsonProducer
 from src.common.logging_setup import setup_logging
@@ -74,12 +75,17 @@ def main(argv: list[str] | None = None) -> int:
             )
             source.run(publish, stop)
         else:
-            path = args.file or env("REPLAY_FILE", "data/sample_ticks.csv")
+            path = args.file or env("REPLAY_FILE", "data/real/ticks_recent.csv")
+            if not Path(path).exists():
+                raise SystemExit(
+                    f"replay: no existe {path}. Genera datos reales con `make data-real` "
+                    "o usa `make demo` para el modo sintético."
+                )
             source = ReplaySource(
                 path,
                 symbols=symbols,
-                speed=args.speed if args.speed is not None else env_float("REPLAY_SPEED", 60.0),
-                loop=args.loop,
+                speed=args.speed if args.speed is not None else env_float("REPLAY_SPEED", 120.0),
+                loop=args.loop or env_bool("REPLAY_LOOP", False),
             )
             source.run(publish, stop)
     finally:

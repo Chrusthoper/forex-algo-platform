@@ -15,9 +15,13 @@ venv/
 .coverage
 htmlcov/
 
-# Datos generados y resultados (se recrean con `make data`)
+# Datos generados y resultados (se recrean con `make data` / `make data-real`)
 data/*.csv
 data/*.parquet
+data/real/
+data/real_test/
+data/recorded/
+data/raw/
 !data/.gitkeep
 results/*
 !results/.gitkeep

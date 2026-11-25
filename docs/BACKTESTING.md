@@ -1,63 +1,83 @@
-# Backtesting
+# Backtesting y validación
 
-El backtesting usa **el mismo código de algoritmo** que corre en vivo. El motor
-es event-driven, procesa vela a vela y **no tiene lookahead**: la señal que
-emite una vela se ejecuta en la apertura de la vela siguiente.
+Una estrategia no es buena porque parezca lógica: debe demostrar resultados
+consistentes **con datos históricos** y **en condiciones reales** (paper trading
+con precios reales). Este documento describe cómo la plataforma afronta ambos
+escenarios y qué garantías ofrece.
 
 ```bash
-make backtest
-# o directamente
-docker compose run --rm --no-deps ingestor \
-  python -m src.backtest.run --config config/backtest.yaml
+make data-real     # velas reales + ticks reales de Dukascopy
+make backtest      # walk-forward sobre datos reales
+make up            # contraste en vivo: replay real + executor paper
 ```
-
-Salida en `results/backtest/<run_id>/`:
-
-```
-summary.md / summary.csv / summary.json
-sma_bt_EURUSD/{report.md,metrics.json,trades.csv,equity.csv,equity.png}
-rsi_bt_GBPUSD/...
-bollinger_bt_EURUSD/...
-```
-
-`results/` está en `.gitignore`: los informes se regeneran.
 
 ---
 
 ## 1. Datos
 
-### 1.1 Velas (recomendado)
+### 1.1 Velas de 1 minuto (recomendado para periodos largos)
 
-CSV con columnas:
+Dukascopy publica un fichero diario `BID_candles_min_1.bi5` con 1.440 registros:
+
+```
+uint32  segundos desde las 00:00 UTC
+uint32  open
+uint32  close
+uint32  low
+uint32  high
+float32 volumen
+```
+
+- Precios enteros escalados: `1e5` para EURUSD/GBPUSD, `1e3` para JPY.
+- El mes de la URL va **indexado desde 0** (`/2026/09/` = octubre).
+- Las velas son **BID**. El backtest reconstruye el mid sumando `spread/2`
+  (`data.price_basis: bid`) para que el motor aplique el cruce del spread una
+  sola vez.
+- Los fines de semana Dukascopy rellena con velas planas y volumen 0; se
+  **descartan** en la decodificación. No son datos de mercado.
+
+Salida: `data/real/candles/{SYMBOL}_1m.csv`
 
 ```csv
 symbol,inicio,open,high,low,close,num_ticks
 EURUSD,1795026180000,1.08482,1.08497,1.08482,1.08496,31
 ```
 
-- `inicio`: epoch **ms** UTC (también se aceptan segundos o ISO-8601).
-- Precios = mid `(bid+ask)/2`.
-- `num_ticks` es informativo.
+### 1.2 Ticks bid/ask (stops y take-profit exactos)
 
-`make data` genera `data/sample_candles.csv` (60 días de velas de 1 minuto para
-EURUSD y GBPUSD, ~86.400 velas por símbolo).
+`{HH}h_ticks.bi5` contiene los cambios de bid/ask de cada hora (20 bytes por
+registro). Se usan para:
 
-### 1.2 Ticks
+- medir el **spread real** (mediano y p95) que alimenta el backtest;
+- replay contra Kafka para el contraste en vivo;
+- simulación tick a tick de stops/TP cuando se necesita precisión exacta.
 
-CSV `symbol,bid,ask,timestamp`. El motor agrega a velas de 1 minuto con
-`src/common/candles.py` antes de ejecutar. Útil para probar el camino
-tick→vela y para replay.
+Salida: `data/real/ticks/{SYMBOL}_recent.csv` y `data/real/ticks_recent.csv`.
 
-```bash
-docker compose run --rm --no-deps ingestor python -m src.backtest.run \
-  --config config/backtest.yaml --data data/sample_ticks.csv --format ticks --symbol EURUSD
-```
+### 1.3 Calidad obligatoria
 
-### 1.3 Datos reales
+`src/backtest/quality.py` implementa la lista del documento:
 
-Exporta tus datos con las mismas columnas. Si tus timestamps están en segundos
-o ISO-8601, el cargador los normaliza. No mezcles zonas horarias: todo se
-interpreta como UTC.
+| Regla | Implementación | Nivel |
+|---|---|---|
+| Sin duplicados | timestamps de vela únicos; ticks idénticos | error / aviso |
+| Orden cronológico estricto | se valida el orden original antes de ordenar | error |
+| Zona horaria clara | epoch ms UTC, alineado al minuto | error |
+| Sin valores ilógicos | precios > 0, rango 2000–2100, bid/ask no cruzados | error |
+| Coherencia OHLC | `high ≥ max(open,close,low)`, `low ≤ min(...)` | error |
+| Sin velas planas | ratio de velas planas y rachas congeladas | aviso |
+| Sin huecos inesperados | huecos en horario de mercado (calendario Forex) | error / aviso |
+| Outliers | retornos de 1 min > 0,5 % (aviso) o > 2 % (error) | aviso / error |
+| Spread anómalo | spread mediano, p95, máximos y spread > 10 pips | aviso |
+
+El informe queda en:
+
+- `data/real/metadata.json` (descarga);
+- `results/backtest/<run_id>/data_quality.json` (backtest).
+
+Con `strict_quality: true` (por defecto) el backtest **aborta** ante cualquier
+error. `--no-strict-quality` permite inspeccionar un dataset dudoso, dejando
+constancia en el informe.
 
 ---
 
@@ -67,176 +87,243 @@ interpreta como UTC.
 
 ```yaml
 data:
-  path: data/sample_candles.csv
-  format: candles          # candles | ticks
+  path: data/real/candles/{symbol}_1m.csv
+  format: candles            # candles | ticks
   symbol: EURUSD
+  price_basis: bid           # bid | mid
+  strict_quality: true
 
 execution:
   initial_cash: 100000
   units: 25000
-  spread_pips: 0.8         # coste de cruzar el spread (mitad por lado)
+  spread_pips: 0.3           # mediana medida en ticks reales (p95 0,6)
   slippage_pips: 0.2
   commission_per_million: 20.0
   max_position_units: 50000
-  stop_loss_pips: 0         # 0 = desactivado
-  take_profit_pips: 0       # 0 = desactivado
+  stop_loss_pips: 30
+  take_profit_pips: 60
+  risk_free_rate: 0.04       # tasa libre de riesgo anual
+  min_profit_factor: 1.5
 
-algorithms:
-  - id: sma_bt
-    type: sma_crossover
-    symbol: EURUSD
-    params: { fast: 30, slow: 120, min_gap_pips: 0.3, cooldown_bars: 10 }
-  # ...
-
-output_dir: results/backtest
+walkforward:
+  enabled: true
+  train_bars: 4320           # 3 días
+  test_bars: 1440            # 1 día
+  step_bars: 1440
+  warmup_bars: 300
+  min_trades: 3
+  objective: profit_factor
+  param_grid:
+    sma_crossover: { fast: [15, 30, 50], slow: [90, 120, 180], min_gap_pips: [0.2, 0.5] }
+    # ...
 ```
 
-- Cada entrada puede fijar su propio `symbol`; si no, se usa `data.symbol`.
-- `params` es idéntico a lo que usa el runner en vivo.
-- Variables de entorno: `BACKTEST_INITIAL_CASH`, `BACKTEST_UNITS`.
+- Cada algoritmo puede fijar su `symbol`; si no, se usa `data.symbol`.
+- `params` es idéntico al runner en vivo.
+- Variables de entorno: `BACKTEST_INITIAL_CASH`, `BACKTEST_UNITS`,
+  `BACKTEST_RISK_FREE_RATE`.
 
 CLI:
 
 | Flag | Efecto |
 |---|---|
 | `--config` | YAML alternativo |
-| `--data` | CSV alternativo |
+| `--data` | CSV o plantilla con `{symbol}` |
 | `--format candles\|ticks` | formato de entrada |
 | `--symbol` | símbolo por defecto |
 | `--algo ID` | repetible; filtra algoritmos |
 | `--out DIR` | directorio raíz de salida |
+| `--walk-forward / --no-walk-forward` | fuerza o desactiva |
+| `--strict-quality / --no-strict-quality` | aborta o solo avisa |
 | `--no-chart` | omite `equity.png` |
 
 ---
 
-## 3. Cómo ejecuta el motor
+## 3. Motor de ejecución
 
 Para cada vela `t` (en orden):
 
 1. Si hay una señal pendiente de `t-1`, se ejecuta **en `open` de `t`**.
-2. Si hay posición y `t > entry_bar`, se comprueban stop-loss / take-profit
-   usando `low`/`high` de `t`.
+2. Si hay posición y `t > entry_bar`, se comprueban stop-loss / take-profit con
+   `low`/`high` de `t` (stop primero: criterio conservador).
 3. Se marca a mercado el equity con `close` de `t`.
-4. Se llama `algo.on_candle(t)`; si emite señal, queda **pendiente** para `t+1`.
+4. Se llama `algo.on_candle(t)`; una señal queda **pendiente** para `t+1`.
 
-Al final, si queda posición abierta, se cierra al `close` de la última vela con
-motivo `end`.
+Al final, si queda posición abierta, se cierra al `close` de la última vela.
 
 ### Costes
 
-Apertura:
-
 ```
-fill = open + sign * (spread_pips/2 + slippage_pips) * pip
-```
-
-Cierre:
-
-```
-fill = price - sign * (spread_pips/2 + slippage_pips) * pip
+apertura: fill = open + signo * (spread/2 + slippage) * pip
+cierre:   fill = price - signo * (spread/2 + slippage) * pip
+comisión: unidades * fill / 1_000_000 * commission_per_million   (por lado)
 ```
 
-Comisión por lado:
-
-```
-commission = unidades * fill / 1_000_000 * commission_per_million
-```
-
-Stop-loss y take-profit se ejecutan con `apply_spread=False` (el precio de
-disparo ya incluye el nivel), pero sí aplican slippage.
+Stop-loss y take-profit no vuelven a aplicar spread (el nivel ya lo incluye),
+pero sí slippage. Si el precio abre más allá del stop, se llena a la apertura
+(peor caso), no al nivel teórico.
 
 ### Sin lookahead
 
 - El algoritmo solo ve velas cerradas hasta `t`.
-- La orden se ejecuta con el `open` de `t+1`, que no se conocía al decidir.
+- La orden se ejecuta con el `open` de `t+1`, desconocido al decidir.
 - No se usan `high`/`low` de la vela de decisión para entrar.
-- Los stops sí usan `low`/`high` de la vela en curso, que es información
-  disponible una vez cerrada; el orden de comprobación (stop antes que take
-  profit) es conservador.
+- El warmup solo alimenta indicadores con velas **anteriores** al tramo evaluado
+  y no genera operaciones.
 
 ---
 
 ## 4. Métricas
 
-`src/backtest/metrics.py` calcula sobre la curva de equity:
+`src/backtest/metrics.py` calcula sobre la curva de equity y los trades
+cerrados. Sean `N` operaciones, `W` ganadoras y `L` perdedoras:
 
-| Métrica | Definición |
+| Métrica | Fórmula / definición |
 |---|---|
-| `net_pnl` | equity final − capital inicial |
-| `total_return_pct` | `net_pnl / initial_cash * 100` |
+| `win_rate_pct` | `W / N * 100` |
+| `profit_factor` | `suma(ganancias) / |suma(pérdidas)|` |
+| `profit_factor_pass` | `profit_factor ≥ 1,5` (umbral del documento) |
+| `max_drawdown_pct` | `min(equity / cummax(equity) − 1) * 100` |
+| `expectancy` | `P(win) * avg_win − P(loss) * |avg_loss|` |
+| `expectancy_pips` | PnL medio por operación expresado en pips |
+| `sharpe` | `(media(retorno_diario) − rf/252) / std(retorno_diario) * √252` |
+| `sortino` | igual que Sharpe pero con desviación de los excesos negativos |
+| `calmar` | retorno anualizado / |max drawdown| |
 | `benchmark_buy_hold_pct` | retorno de comprar y mantener el símbolo |
-| `max_drawdown_pct` | mínimo de `equity / cummax(equity) − 1` |
-| `sharpe` | media/std de retornos **diarios** × √252 (sin tipo libre de riesgo) |
-| `sortino` | media / std de retornos negativos × √252 |
-| `trades`, `wins`, `losses` | conteos |
-| `win_rate_pct` | `wins / trades * 100` |
-| `profit_factor` | ganancias brutas / pérdidas brutas |
-| `expectancy` | PnL medio por trade |
-| `fees` | comisiones totales |
 | `exposure_pct` | % de velas con posición abierta |
-| `avg_bars_held` | duración media en velas |
 
-`metrics.json` contiene todo; `report.md` lo tabula junto a la configuración.
+`risk_free_rate` es **anual** y en tanto por uno (0,04 = 4 %). Se divide entre
+252 para obtener la tasa diaria. `sharpe` es `null` si hay menos de dos retornos
+diarios o volatilidad cero: no se inventa un valor.
 
----
-
-## 5. Resultados de referencia
-
-Datos sintéticos, 60 días, 25.000 unidades, spread 0,8 pips, slippage 0,2 pips,
-comisión 20 USD/millón:
-
-| algoritmo | símbolo | PnL neto | retorno | max DD | Sharpe | trades | win rate | PF |
-|---|---|---:|---:|---:|---:|---:|---:|---:|
-| `sma_bt` (30/120) | EURUSD | +1.792,01 | +1,79 % | −0,65 % | 2,899 | 45 | 51,11 % | 1,942 |
-| `rsi_bt` (30, 25/75) | GBPUSD | +1.603,31 | +1,60 % | −1,26 % | 2,229 | 35 | 60,00 % | 1,869 |
-| `bollinger_bt` (120) | EURUSD | +6.664,40 | +6,66 % | −0,97 % | 10,549 | 372 | 44,09 % | 2,032 |
-
-Buy & hold del periodo: EURUSD −0,16 %, GBPUSD +1,40 %.
-
-Cómo se eligieron: barrido de ventanas sobre el mismo dataset (SMA 5/20 →
-120/480; Bollinger 20 → 240; RSI 14 → 60). Las ventanas largas reducen ruido y
-número de trades en datos sintéticos con reversión a la media.
-
-> **Advertencia**: estos números validan la tubería, no la estrategia. Son una
-> única muestra, en datos generados, con parámetros elegidos sobre esa misma
-> muestra (sobreajuste). No los presentes como expectativa de rentabilidad.
+Un win rate alto no implica rentabilidad; por eso el resumen incluye profit
+factor, drawdown y expectancy. Un profit factor < 1,5 se marca explícitamente
+como no atractivo para seguir pruebas.
 
 ---
 
-## 6. Buenas prácticas
+## 5. Walk-forward
 
-1. **Separa train/test**: elige parámetros en una ventana y evalúa en otra que
-   no hayas mirado.
-2. **Walk-forward**: reoptimiza por bloques y encadena resultados fuera de
-   muestra.
-3. **Incluye costes realistas**: spread de tu broker, comisión y slippage en
-   noticias.
-4. **Prueba varios regímenes**: tendencia, rango, alta/baja volatilidad.
-5. **Cuidado con el número de trades**: 20 trades no son evidencia; 372 en 60
-   días pueden ser sobreoperación.
-6. **Compara con buy & hold** (`benchmark_buy_hold_pct`).
-7. **No optimices el Sharpe**: es muy sensible a la frecuencia de muestreo.
-8. **Valida el forward**: antes de confiar, corre el algoritmo en demo con
-   datos reales durante semanas.
+El walk-forward combate el overfitting y el data snooping:
+
+```
+|---- train ----|-- test --|
+          |---- train ----|-- test --|
+                    |---- train ----|-- test --|
+```
+
+- Se optimiza una **rejilla fija y pequeña** declarada en el YAML.
+- El tramo `test` es siempre posterior y **no se usa** para elegir parámetros.
+- El resultado que se publica es el **agregado out-of-sample**: trades, equity,
+  win rate, PF, drawdown, expectancy y Sharpe de todos los tramos test.
+- Se reporta la **estabilidad**: folds positivos, folds con PF ≥ 1,5, PF medio
+  train vs test y peor/mejor fold.
+- El número de combinaciones se registra (`grid_size`) para hacer explícito el
+  riesgo de data snooping. La rejilla no se amplía mirando resultados.
+
+Salida:
+
+```
+results/backtest/<run_id>/walkforward/<algo>_<symbol>/
+  walkforward.md       # métricas OOS + estabilidad + tabla de folds
+  walkforward.json     # todo, incluyendo parámetros por fold
+  folds.csv
+  trades.csv
+```
+
+`walkforward.enabled: true` es el valor por defecto de `make backtest`. Para un
+análisis exploratorio rápido: `--no-walk-forward`.
 
 ---
 
-## 7. Añadir un algoritmo al backtest
+## 6. Errores de validación y cómo se tratan
 
-1. Implementa y registra el algoritmo (ver `AGENTS.md`).
-2. Añade una entrada en `config/backtest.yaml` con `id`, `type`, `symbol`,
-   `params`.
-3. `make backtest` y revisa `summary.md`.
-4. Añade un test determinista en `tests/test_backtest.py`.
+| Error | Riesgo | Mitigación en este proyecto |
+|---|---|---|
+| **Overfitting** | parámetros que solo funcionan en la muestra | walk-forward con rejilla pequeña y evaluación OOS |
+| **Look-ahead bias** | usar el cierre de la vela para decidir y ejecutar en ella | señal → apertura de la vela siguiente; warmup anterior |
+| **Survivorship bias** | analizar solo activos que sobrevivieron | universo fijo y explícito; el walk-forward publicado usa EURUSD (serie completa) y no se extrapola a otros activos |
+| **Data snooping** | probar hipótesis hasta encontrar casualidad | rejilla declarada antes de mirar, `grid_size` visible, OOS separado |
+| **Costes irreales** | ignorar spread/comisión/slippage | spread medido en ticks, comisión y slippage configurables |
+| **Datos sucios** | huecos, duplicados, velas planas | `quality.py` con aborto ante errores |
+| **Muestra corta** | pocos trades | `min_trades` y estabilidad por folds; el resumen muestra `trades` |
+
+Además, el contraste en vivo (replay real + executor paper) detecta problemas
+que el backtest no ve: latencia, rechazos de riesgo, spread en tiempo real y
+comportamiento del ejecutor.
+
+---
+
+## 7. Resultados de la ejecución real
+
+Ejecución de referencia: `results/backtest/20261125T164628Z/`.
+
+- **Datos**: EURUSD, 15.692 velas reales de 1 minuto de Dukascopy
+  (2026-11-06 00:00 → 2026-11-20 21:59 UTC). Calidad: 0 errores, 1 aviso
+  (`repeated_ohlc` en 110 velas, inevitable en minutos sin apenas movimiento).
+- **Costes**: spread 0,3 pips (mediana medida sobre 14.097 ticks reales; p95
+  1,1), slippage 0,2 pips, comisión 20 USD/millón, SL 30 / TP 60.
+- **Walk-forward**: 7 folds, `train_bars=4320` (3 días), `test_bars=1440`
+  (1 día), rejillas de 18/18/6 combinaciones según algoritmo.
+- **Tasa libre de riesgo**: 4 % anual.
+
+| Algoritmo | Trades | Win rate | PF | PF ≥ 1,5 | Max DD | Expectancy | Sharpe | Folds positivos |
+|---|---:|---:|---:|:---:|---:|---:|---:|---:|
+| `sma_bt` | 12 | 16,67 % | 0,212 | ❌ | −0,26 % | −21,81 USD | −10,22 | 14,3 % |
+| `rsi_bt` | 16 | 62,50 % | 0,845 | ❌ | −0,17 % | −3,13 USD | −3,60 | 28,6 % |
+| `bollinger_bt` | 70 | 24,29 % | 0,551 | ❌ | −0,63 % | −6,44 USD | −12,70 | 28,6 % |
+
+Conclusión: **ninguna estrategia supera el umbral del documento**. El RSI acierta
+el 62,5 % pero con pérdidas medias mayores que las ganancias; Bollinger opera
+mucho y paga el coste; SMA cruza tarde. El agregado out-of-sample es negativo en
+los tres casos.
+
+Esto no invalida la plataforma: valida el proceso. Un backtest que solo publica
+resultados buenos suele esconder overfitting o costes irreales. Aquí el sistema
+**aborta** si el dato no cumple las reglas, **separa** train/test y **marca**
+explícitamente el profit factor por debajo del umbral. La siguiente validación
+es el paper trading con el replay de ticks reales (`make up`), que añade
+latencia, rechazos de riesgo y spread variable.
+
+Reproducir:
+
+```bash
+make data-real     # velas + ticks reales (cacheado)
+make backtest      # walk-forward completo
+ls results/backtest/<run_id>/walkforward/*/walkforward.md
+```
 
 ---
 
 ## 8. Limitaciones
 
-- Modelo de ejecución simple: market orders, sin parciales ni cola.
-- Sin coste de financiación (swap) ni gap de fin de semana.
-- Sin modelado de liquidez: asume que siempre llenas al precio + coste.
-- Sharpe anualiza con 252 días aunque FX cotiza ~5 días/semana.
-- Los stops se evalúan con el rango de la vela, no tick a tick; en velas de 1
-  minuto puede haber ambigüedad de orden stop/take-profit.
-- Datos sintéticos: no reproducen microestructura, noticias ni huecos reales.
+- Modelo de ejecución simple: órdenes a mercado, sin parciales ni cola.
+- Sin coste de financiación (swap) ni gap de fin de semana explícito.
+- Sin modelado de liquidez: se asume llenado al precio + coste.
+- En velas de 1 minuto, si stop y take-profit se tocan en la misma vela, el
+  orden de comprobación es conservador (stop primero).
+- Sharpe anualiza con 252 días; FX cotiza ~5 días/semana.
+- Las velas BID + spread modelado no capturan variaciones intra-minuto del
+  spread. Para eso, usar ticks.
+- El histórico de Dukascopy es real, pero no es el flujo exacto de tu broker:
+  el contraste definitivo es IB paper.
+- Dukascopy devolvió 503 persistente para GBPUSD el 2026-11-12 (velas y ticks).
+  Para no publicar un walk-forward con un hueco de 24 h, la ejecución de
+  referencia usa solo EURUSD. GBPUSD sigue soportado por la plataforma y activo
+  en el stack en vivo.
+
+---
+
+## 9. Reproducir
+
+```bash
+make data-real                       # velas + ticks reales
+make backtest                        # walk-forward + informes
+make backtest-demo                   # sintético, solo para comparar la tubería
+docker compose run --rm --no-deps ingestor python -m src.backtest.run \
+  --config config/backtest.yaml --format ticks \
+  --data data/real/ticks_recent.csv --symbol EURUSD --no-walk-forward
+```
+
+El backtest tick a tick agrega los ticks a velas de 1 minuto con el mismo
+`CandleBuilder` que usa el resto del sistema, y valida el spread real.
