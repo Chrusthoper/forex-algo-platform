@@ -9,17 +9,17 @@ REAL_DIR := data/real
 
 .DEFAULT_GOAL := help
 
-.PHONY: help env build data data-real real-check up up-ib demo down restart ps logs \
-        logs-candles topics consume-ticks consume-velas consume-signals test lint fmt \
-        backtest backtest-demo backtest-quick smoke recorded clean reset
+.PHONY: help env build data data-real real-check ib-check up up-ib up-replay demo down \
+        restart ps logs logs-candles topics consume-ticks consume-velas consume-signals \
+        test lint fmt backtest backtest-demo backtest-quick smoke recorded clean reset
 
 help:
 	@echo "forex-algo-platform"
 	@echo ""
 	@echo "  make data-real       descarga 15 días de velas + 6 h de ticks REALES"
-	@echo "  make up              levanta la plataforma con replay de ticks reales"
+	@echo "  make up              levanta IB Gateway paper + ingesta/ejecucion en IB"
+	@echo "  make up-replay       levanta con replay de ticks REALES (sin credenciales IB)"
 	@echo "  make demo            levanta la plataforma con datos sinteticos"
-	@echo "  make up-ib           levanta con IB Gateway paper + ingesta/ejecucion en IB"
 	@echo "  make down            detiene los contenedores"
 	@echo "  make reset           borra contenedores, volumenes y estado (no los datos)"
 	@echo "  make ps              estado de los servicios"
@@ -62,20 +62,36 @@ real-check:
 		 echo "Ejecuta 'make data-real'."; exit 1)
 
 # --- plataforma --------------------------------------------------------------
-up: env real-check
+ib-check:
+	@user="$${TWS_USERID:-}"; pass="$${TWS_PASSWORD:-}"; \
+	[ -n "$$user" ] || user=$$(sed -n 's/^TWS_USERID=//p' .env 2>/dev/null | tail -1); \
+	[ -n "$$pass" ] || pass=$$(sed -n 's/^TWS_PASSWORD=//p' .env 2>/dev/null | tail -1); \
+	if [ -z "$$user" ] || [ -z "$$pass" ]; then \
+		echo "ERROR: 'make up' arranca IB Gateway paper y necesita credenciales demo."; \
+		echo "  1. Crea/abre tu cuenta paper en IBKR Client Portal:"; \
+		echo "     Settings > Account Configuration > Paper Trading Account"; \
+		echo "  2. Rellena TWS_USERID, TWS_PASSWORD y VNC_SERVER_PASSWORD en .env"; \
+		echo "  3. Vuelve a ejecutar 'make up'."; \
+		echo "  Sin credenciales IB usa: make up-replay"; \
+		exit 1; \
+	fi
+
+up: env ib-check
+	INGEST_SOURCE=ib BROKER=ib IB_HOST=ib-gateway IB_PORT=4004 $(COMPOSE) --profile ib up -d --build
+
+up-ib: up
+
+up-replay: env real-check
 	INGEST_SOURCE=replay BROKER=paper $(COMPOSE) up -d --build
 
 demo: env data
 	INGEST_SOURCE=sim $(COMPOSE) up -d --build
 
-up-ib: env
-	INGEST_SOURCE=ib BROKER=ib IB_HOST=ib-gateway IB_PORT=4004 $(COMPOSE) --profile ib up -d --build
-
 down:
-	$(COMPOSE) down
+	$(COMPOSE) --profile ib down
 
 reset:
-	$(COMPOSE) down -v
+	$(COMPOSE) --profile ib down -v
 	rm -f run/*.db run/KILL
 	rm -rf results/*
 

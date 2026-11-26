@@ -8,15 +8,16 @@ ver [`ARQUITECTURA.md`](ARQUITECTURA.md).
 ## 1. Arranque y parada
 
 ```bash
-# Arranque estándar (ticks REALES en replay + broker paper)
-make data-real   # solo la primera vez (o al ampliar histórico)
+# Arranque estándar: IB Gateway paper + ingesta/ejecución en IB
+# (requiere TWS_USERID/TWS_PASSWORD en .env)
 make up
+
+# Arranque con replay de ticks REALES + broker paper (sin credenciales IB)
+make data-real   # solo la primera vez (o al ampliar histórico)
+make up-replay
 
 # Arranque sin red / docencia (datos sintéticos)
 make demo
-
-# Arranque con IB demo
-make up-ib
 
 # Estado
 make ps
@@ -259,6 +260,11 @@ ls -R data/recorded | head
 Ver [`IB_DEMO.md`](IB_DEMO.md#7-diagnóstico). Causas típicas: sesión cerrada,
 API deshabilitada, puerto incorrecto, `IB_CLIENT_ID` duplicado, cuenta real en
 lugar de paper.
+
+Si `make up` se detiene antes de arrancar con `necesita credenciales demo`, es
+la guarda de `ib-check`: faltan `TWS_USERID`/`TWS_PASSWORD` en `.env` o no se ha
+creado la cuenta paper en IBKR Client Portal. Sin credenciales usa
+`make up-replay`.
 
 ### 6.9 Discrepancia de posiciones
 

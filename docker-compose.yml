@@ -288,16 +288,23 @@ services:
       TWS_USERID: ${TWS_USERID:-}
       TWS_PASSWORD: ${TWS_PASSWORD:-}
       TRADING_MODE: paper
-      READ_ONLY: "no"
+      READ_ONLY_API: "no"
       BYPASS_WARNING: "yes"
       AUTO_RESTART_TIME: "11:59 PM"
-      TWS_ACCEPT_INCOMING: "yes"
+      TWS_ACCEPT_INCOMING: accept
+      TWOFA_TIMEOUT_ACTION: restart
+      RELOGIN_AFTER_TWOFA_TIMEOUT: "yes"
+      TWS_SETTINGS_PATH: /home/ibgateway/tws_settings
       VNC_SERVER_PASSWORD: ${VNC_SERVER_PASSWORD:-}
+    volumes:
+      - ib-gateway-settings:/home/ibgateway/tws_settings
     ports:
-      - "4004:4004"
-      - "5900:5900"
+      # Solo en localhost: la API de IB no esta autenticada ni cifrada.
+      - "127.0.0.1:4004:4004"
+      - "127.0.0.1:5900:5900"
     restart: unless-stopped
 
 volumes:
   kafka-data:
   spark-checkpoints:
+  ib-gateway-settings:

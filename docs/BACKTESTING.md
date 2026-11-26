@@ -8,7 +8,7 @@ escenarios y qué garantías ofrece.
 ```bash
 make data-real     # velas reales + ticks reales de Dukascopy
 make backtest      # walk-forward sobre datos reales
-make up            # contraste en vivo: replay real + executor paper
+make up-replay     # contraste en vivo: replay real + executor paper
 ```
 
 ---
@@ -282,7 +282,7 @@ Esto no invalida la plataforma: valida el proceso. Un backtest que solo publica
 resultados buenos suele esconder overfitting o costes irreales. Aquí el sistema
 **aborta** si el dato no cumple las reglas, **separa** train/test y **marca**
 explícitamente el profit factor por debajo del umbral. La siguiente validación
-es el paper trading con el replay de ticks reales (`make up`), que añade
+es el paper trading con el replay de ticks reales (`make up-replay`), que añade
 latencia, rechazos de riesgo y spread variable.
 
 Reproducir:

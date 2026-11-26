@@ -30,7 +30,8 @@ exige `IB_ACCOUNT_MODE=paper`. No elimines esas guardas.
 
 ```bash
 make data-real   # descarga velas + ticks REALES de Dukascopy (varios minutos)
-make up          # stack completo con replay real + broker paper + recorder
+make up          # IB Gateway paper + ingesta/ejecución IB + recorder
+make up-replay   # replay real + broker paper (sin credenciales IB)
 make smoke       # verificación end-to-end
 ```
 
@@ -108,7 +109,7 @@ URLs: Kafka UI <http://localhost:8080>, Spark UI <http://localhost:8081>.
    (el runner lo rechaza).
 10. **Idempotencia**: el ejecutor deduplica por hash de la señal. No introduzcas
     aleatoriedad en el contenido de las señales.
-11. **Datos reales por defecto**: `make up` usa `data/real/ticks_recent.csv`.
+11. **IB paper por defecto**: `make up` usa IB Gateway paper. Sin credenciales, `make up-replay` usa `data/real/ticks_recent.csv`.
     El sintético es solo `make demo`/CI. No cambies los defaults a `sim`.
 12. **Calidad antes que resultado**: el backtest debe abortar ante errores de
     `quality.py`. No desactives `strict_quality` para "que pase".

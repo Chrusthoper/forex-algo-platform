@@ -68,7 +68,7 @@ Contratos completos en [`docs/CONTRATOS.md`](docs/CONTRATOS.md).
 
 ---
 
-## Inicio rápido con datos reales
+## Inicio rápido (IB paper)
 
 Requisitos: Docker 24+ con Compose v2 y ~4 GB de RAM libres.
 
@@ -76,14 +76,27 @@ Requisitos: Docker 24+ con Compose v2 y ~4 GB de RAM libres.
 git clone <URL-del-repo> forex-algo-platform
 cd forex-algo-platform
 
+cp .env.example .env   # rellena TWS_USERID, TWS_PASSWORD y VNC_SERVER_PASSWORD
+make up                # IB Gateway paper + Kafka + Spark + 4 algoritmos + executor
+make smoke             # tick → vela → señal → orden
+```
+
+`make up` levanta el perfil `ib` con IB Gateway en modo **paper**. Necesita
+credenciales de una cuenta demo de IBKR; el objetivo comprueba que existan antes
+de arrancar y, si faltan, explica cómo obtenerlas. El primer login puede pedir
+2FA: conéctate por VNC a `localhost:5900` (clave `VNC_SERVER_PASSWORD`).
+
+### Sin credenciales IB: replay real
+
+```bash
 make data-real    # descarga 15 días de velas + 6 h de ticks (Dukascopy)
-make up           # Kafka, Spark, replay real, 4 algoritmos, executor, recorder
+make up-replay    # Kafka, Spark, replay real, 4 algoritmos, executor, recorder
 make smoke        # tick → vela → señal → orden
 ```
 
 `make data-real` tarda varios minutos: Dukascopy limita la tasa por conexión.
 Los ficheros quedan en `data/real/` y se cachean; repetirlo solo descarga lo que
-falte.
+falte. Este camino no necesita IB y es el usado en CI y demostraciones.
 
 Servicios web:
 
@@ -115,11 +128,12 @@ tubería. CI y `make demo` siguen funcionando sin descargar nada.
 
 ```bash
 cp .env.example .env
-# rellena TWS_USERID / TWS_PASSWORD de una cuenta PAPER
-make up-ib
+# rellena TWS_USERID / TWS_PASSWORD / VNC_SERVER_PASSWORD de una cuenta PAPER
+make up          # `make up-ib` sigue funcionando como alias
 ```
 
-Detalles, guardas y diagnóstico en [`docs/IB_DEMO.md`](docs/IB_DEMO.md).
+Cómo obtener las credenciales, 2FA, guardas y diagnóstico en
+[`docs/IB_DEMO.md`](docs/IB_DEMO.md).
 
 ---
 
@@ -256,9 +270,9 @@ reales. Informes completos en `results/backtest/20261125T170333Z/`.
 ```bash
 make help             # lista de objetivos
 make data-real        # descarga datos reales de Dukascopy
-make up               # levanta todo con replay real
+make up               # levanta todo con IB Gateway paper (requiere credenciales)
+make up-replay        # levanta todo con replay real (sin credenciales IB)
 make demo             # levanta todo con datos sintéticos
-make up-ib            # levanta todo con IB Gateway paper
 make down             # detiene contenedores (conserva volúmenes y estado)
 make reset            # borra contenedores, volúmenes, SQLite y resultados
 make logs             # logs de todos los servicios

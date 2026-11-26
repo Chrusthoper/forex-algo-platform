@@ -2,8 +2,8 @@
 
 Esta guía explica cómo conectar la plataforma a una cuenta **paper** de
 Interactive Brokers para usar datos reales y enviar órdenes simuladas por IB.
-Si no tienes credenciales, el modo por defecto (simulador + broker `paper`)
-funciona igual y no necesita nada de esto.
+`make up` es la ruta IB por defecto. Si no tienes credenciales, `make up-replay`
+funciona igual con ticks reales de Dukascopy y broker `paper`, sin nada de esto.
 
 > **Nunca producción.** El código rechaza los puertos 4001/4003/7496 y exige
 > `IB_ACCOUNT_MODE=paper`. No existe una opción para desactivar estas guardas.
@@ -21,6 +21,30 @@ funciona igual y no necesita nada de esto.
 
 IB asigna cuentas paper con prefijo `DU` o `DF`. La plataforma avisa si la
 cuenta conectada no parece paper.
+
+---
+
+## 1.1 Cómo obtener las credenciales (las emite IBKR)
+
+La plataforma **no crea credenciales**: solo las consume desde `.env`. Si ya
+tienes cuenta en IBKR:
+
+1. Entra en [Client Portal](https://www.interactivebrokers.com/sso/resolver?action=AccountSettings&config=PaperTrading)
+   con tu cuenta real.
+2. Ve a **User menu → Settings → Account Configuration → Paper Trading Account**.
+3. Ahí puedes **ver el usuario y número de cuenta paper**, **resetear la
+   contraseña** y **compartir los datos de mercado** con la cuenta paper.
+4. Usa ese usuario y esa contraseña en `TWS_USERID` / `TWS_PASSWORD`.
+
+Notas:
+
+- La cuenta paper suele empezar por `DU` o `DF` y tiene credenciales propias.
+- Si no tienes cuenta IBKR, primero hay que abrir una (el alta requiere
+  identificación); no existe una credencial anónima de Gateway.
+- Para datos en tiempo real hace falta suscripción de FX; sin ella usa
+  `IB_MARKET_DATA_TYPE=3` (delayed).
+- **Nunca** pegues la contraseña en el chat, un issue o un commit. `.env` está
+  en `.gitignore`; protégelo con `chmod 600 .env`.
 
 ---
 
@@ -99,19 +123,24 @@ VNC_SERVER_PASSWORD=una_clave_para_vnc
 ### 4.2 Arrancar
 
 ```bash
-make up-ib
+make up          # `make up-ib` sigue funcionando como alias
 ```
 
-El objetivo `up-ib` hace:
+El objetivo `up` comprueba las credenciales y ejecuta:
 
 ```bash
 INGEST_SOURCE=ib BROKER=ib IB_HOST=ib-gateway IB_PORT=4004 \
   docker compose --profile ib up -d --build
 ```
 
-- `ib-gateway` escucha en `4004` (API) y `5900` (VNC).
-- La ingesta y el ejecutor apuntan a `ib-gateway:4004`.
-- `TRADING_MODE=paper` y `READ_ONLY=no` están fijados en Compose.
+- `ib-gateway` escucha en `4004` (API) y `5900` (VNC), ambos solo en
+  `127.0.0.1` del host.
+- La ingesta y el ejecutor apuntan a `ib-gateway:4004` por la red de Compose.
+- `TRADING_MODE=paper`, `READ_ONLY_API=no` y `TWS_ACCEPT_INCOMING=accept` están
+  fijados en Compose.
+- Los ajustes de IB Gateway se conservan en el volumen `ib-gateway-settings`.
+- Si faltan `TWS_USERID`/`TWS_PASSWORD`, `make up` se detiene antes de arrancar
+  con instrucciones; no arranca el gateway a medias.
 
 ### 4.3 Verificar
 
@@ -123,7 +152,11 @@ docker compose logs -f --tail=100 ib-gateway
 ```
 
 El primer arranque puede tardar varios minutos (login, 2FA, descarga de
-configuración). Si IB exige 2FA, completa el desafío por VNC o por la app móvil.
+configuración). Si IB exige 2FA, el contenedor queda esperando: conéctate por
+VNC a `localhost:5900` con `VNC_SERVER_PASSWORD` y aprueba el desafío en la app
+móvil o por el método configurado. El compose usa `TWOFA_TIMEOUT_ACTION=restart`
+y `RELOGIN_AFTER_TWOFA_TIMEOUT=yes` para reintentar el login; `AUTO_RESTART_TIME`
+reinicia el gateway a diario sin repetir 2FA cuando la sesión ya está validada.
 
 ---
 
@@ -183,15 +216,15 @@ docker compose exec kafka /opt/kafka/bin/kafka-console-consumer.sh \
 
 ---
 
-## 8. Volver al modo simulado
+## 8. Volver a replay o al modo simulado
 
 ```bash
-# En .env
-INGEST_SOURCE=sim
-BROKER=paper
-
-docker compose up -d --force-recreate ingestor executor
+make up-replay    # ticks reales de Dukascopy + broker paper
+make demo         # sintético (solo tubería/CI)
 ```
+
+Ambos recrean los servicios con `INGEST_SOURCE`/`BROKER` correctos; no hace
+falta editar `.env` a mano.
 
 El estado SQLite (`run/executor.db`) conserva posiciones paper. Si quieres
 empezar limpio: `make reset`.
