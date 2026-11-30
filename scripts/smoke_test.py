@@ -29,7 +29,10 @@ def consumer(bootstrap: str, topics: list[str], group: str) -> Consumer:
     conf = {
         "bootstrap.servers": bootstrap,
         "group.id": group,
-        "auto.offset.reset": "earliest",
+        # latest: el test se suscribe ANTES de publicar, asi que no necesita el
+        # backlog. Con earliest, un stack con historial obliga a digerir miles de
+        # velas y ordenes antiguas (y puede dar falsos positivos).
+        "auto.offset.reset": "latest",
         "enable.auto.commit": False,
     }
     instance = Consumer(conf)
@@ -101,7 +104,7 @@ def main(argv: list[str] | None = None) -> int:
     run_id = uuid.uuid4().hex[:8]
 
     minute = floor_minute(now_ms()) - 120_000
-    # Spark arranca con `STARTING_OFFSETS=latest` y ventanas de 1 minuto con
+    # Spark arranca con STARTING_OFFSETS=latest y ventanas de 1 minuto con
     # watermark de 10 s. El orden importa: los ticks de la ventana se publican
     # PRIMERO, se deja que Spark los ingiera con el watermark bajo, y solo
     # despues se envia un tick "ahora" que adelanta el watermark y cierra la
@@ -116,6 +119,27 @@ def main(argv: list[str] | None = None) -> int:
         remaining = deadline - time.time()
         if remaining <= 45:
             candle_consumer.close()
+            raise SystemExit(
+                f"[FALLO] timeout esperando vela generada por Spark "
+                f"({args.timeout}s, {attempt} intentos)"
+            )
+        attempt += 1
+        publish_window_ticks(prod, minute)
+        # Dos ciclos del trigger (5 s) dejan que la ventana entre en el estado
+        # antes de adelantar el watermark.
+        time.sleep(12)
+        publish_watermark_tick(prod)
+        try:
+            candle = wait_for(
+                candle_consumer,
+                lambda value: value.get("symbol") == "EURUSD"
+                and int(value.get("inicio", 0)) == minute,
+                min(30.0, remaining - 20),
+                f"vela generada por Spark (intento {attempt})",
+            )
+        except SystemExit:
+            print(f"[..] intento {attempt}: la vela aun no aparece; reintentando")
+    candle_consumer.close()
 
     if args.skip_orders:
         print("[OK] smoke test de velas completado")
