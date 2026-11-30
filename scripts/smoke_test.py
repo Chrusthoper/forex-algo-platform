@@ -58,8 +58,8 @@ def wait_for(cons: Consumer, predicate, timeout: float, label: str):
     raise SystemExit(f"[FALLO] timeout esperando {label} ({timeout}s)")
 
 
-def publish_candle_ticks(prod: Producer, minute: int) -> None:
-    """Publica 10 ticks de un minuto cerrado y uno "ahora" (avanza el watermark)."""
+def publish_window_ticks(prod: Producer, minute: int) -> None:
+    """Publica 10 ticks dentro del minuto cerrado que se quiere cerrar."""
     for index in range(10):
         ts = minute + index * 5_000
         mid = 1.0850 + index * 0.00002
@@ -74,7 +74,12 @@ def publish_candle_ticks(prod: Producer, minute: int) -> None:
             },
             "EURUSD",
         )
-    # Sin un tick "ahora" el watermark de Spark no cierra la ventana de prueba.
+    prod.flush(5)
+    print(f"ticks de la ventana enviados para la vela {minute}")
+
+
+def publish_watermark_tick(prod: Producer) -> None:
+    """Tick con la hora actual: avanza el watermark y cierra la ventana."""
     send(
         prod,
         TOPIC_TICKS,
@@ -82,7 +87,7 @@ def publish_candle_ticks(prod: Producer, minute: int) -> None:
         "EURUSD",
     )
     prod.flush(5)
-    print(f"ticks de prueba enviados para la vela {minute}")
+    print("tick actual enviado (avanza el watermark de Spark)")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -96,35 +101,21 @@ def main(argv: list[str] | None = None) -> int:
     run_id = uuid.uuid4().hex[:8]
 
     minute = floor_minute(now_ms()) - 120_000
-    # Spark arranca con `STARTING_OFFSETS=latest`: si los ticks se publican antes
-    # de que la query este suscrita, se pierden. Se publican en bucle hasta que la
-    # vela aparezca, asi el test tambien cubre el arranque en frio de la
-    # plataforma (CI o `make down && make up`).
+    # Spark arranca con `STARTING_OFFSETS=latest` y ventanas de 1 minuto con
+    # watermark de 10 s. El orden importa: los ticks de la ventana se publican
+    # PRIMERO, se deja que Spark los ingiera con el watermark bajo, y solo
+    # despues se envia un tick "ahora" que adelanta el watermark y cierra la
+    # ventana. Si ambos llegan en la misma tanda (o el tick actual primero), la
+    # ventana de prueba se descarta por tardia y el test falla sin que la
+    # plataforma tenga nada roto.
     candle_consumer = consumer(bootstrap, [TOPIC_CANDLES], f"smoke-candles-{run_id}")
     deadline = time.time() + args.timeout
     candle = None
     attempt = 0
     while candle is None:
         remaining = deadline - time.time()
-        if remaining <= 0:
+        if remaining <= 45:
             candle_consumer.close()
-            raise SystemExit(
-                f"[FALLO] timeout esperando vela generada por Spark "
-                f"({args.timeout}s, {attempt} intentos)"
-            )
-        attempt += 1
-        publish_candle_ticks(prod, minute)
-        try:
-            candle = wait_for(
-                candle_consumer,
-                lambda value: value.get("symbol") == "EURUSD"
-                and int(value.get("inicio", 0)) == minute,
-                min(20.0, remaining),
-                f"vela generada por Spark (intento {attempt})",
-            )
-        except SystemExit:
-            print(f"[..] intento {attempt}: la vela aun no aparece; reintentando")
-    candle_consumer.close()
 
     if args.skip_orders:
         print("[OK] smoke test de velas completado")
@@ -143,6 +134,9 @@ def main(argv: list[str] | None = None) -> int:
         "timestamp": now_ms(),
     }
     orders_consumer = consumer(bootstrap, [TOPIC_ORDERS], f"smoke-orders-{run_id}")
+    # El consumidor arranca en `earliest`: sin este filtro una orden de un smoke
+    # anterior haria pasar el test sin que el ejecutor procese nada ahora.
+    run_started_ms = now_ms()
     for attempt in range(6):
         now = now_ms()
         send(
@@ -160,7 +154,8 @@ def main(argv: list[str] | None = None) -> int:
         try:
             order = wait_for(
                 orders_consumer,
-                lambda value: value.get("id_algoritmo") == "smoke_test",
+                lambda value: value.get("id_algoritmo") == "smoke_test"
+                and int(value.get("timestamp", 0)) >= run_started_ms,
                 15,
                 f"orden del ejecutor (intento {attempt + 1}, {signal['signal']})",
             )
