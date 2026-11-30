@@ -58,6 +58,33 @@ def wait_for(cons: Consumer, predicate, timeout: float, label: str):
     raise SystemExit(f"[FALLO] timeout esperando {label} ({timeout}s)")
 
 
+def publish_candle_ticks(prod: Producer, minute: int) -> None:
+    """Publica 10 ticks de un minuto cerrado y uno "ahora" (avanza el watermark)."""
+    for index in range(10):
+        ts = minute + index * 5_000
+        mid = 1.0850 + index * 0.00002
+        send(
+            prod,
+            TOPIC_TICKS,
+            {
+                "symbol": "EURUSD",
+                "bid": round(mid - 0.00004, 5),
+                "ask": round(mid + 0.00004, 5),
+                "timestamp": ts,
+            },
+            "EURUSD",
+        )
+    # Sin un tick "ahora" el watermark de Spark no cierra la ventana de prueba.
+    send(
+        prod,
+        TOPIC_TICKS,
+        {"symbol": "EURUSD", "bid": 1.08500, "ask": 1.08520, "timestamp": now_ms()},
+        "EURUSD",
+    )
+    prod.flush(5)
+    print(f"ticks de prueba enviados para la vela {minute}")
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--timeout", type=float, default=120.0)
@@ -69,34 +96,34 @@ def main(argv: list[str] | None = None) -> int:
     run_id = uuid.uuid4().hex[:8]
 
     minute = floor_minute(now_ms()) - 120_000
-    for index in range(10):
-        ts = minute + index * 5_000
-        mid = 1.0850 + index * 0.00002
-        send(
-            prod,
-            TOPIC_TICKS,
-            {"symbol": "EURUSD", "bid": round(mid - 0.00004, 5), "ask": round(mid + 0.00004, 5), "timestamp": ts},
-            "EURUSD",
-        )
-    # Un tick "ahora" avanza el watermark de Spark: sin él, la ventana de la
-    # vela de prueba (que termina ~1 minuto antes de ahora) no se cierra.
-    now = now_ms()
-    send(
-        prod,
-        TOPIC_TICKS,
-        {"symbol": "EURUSD", "bid": 1.08500, "ask": 1.08520, "timestamp": now},
-        "EURUSD",
-    )
-    prod.flush(5)
-    print(f"ticks de prueba enviados para la vela {minute}")
-
+    # Spark arranca con `STARTING_OFFSETS=latest`: si los ticks se publican antes
+    # de que la query este suscrita, se pierden. Se publican en bucle hasta que la
+    # vela aparezca, asi el test tambien cubre el arranque en frio de la
+    # plataforma (CI o `make down && make up`).
     candle_consumer = consumer(bootstrap, [TOPIC_CANDLES], f"smoke-candles-{run_id}")
-    wait_for(
-        candle_consumer,
-        lambda value: value.get("symbol") == "EURUSD" and int(value.get("inicio", 0)) == minute,
-        args.timeout,
-        "vela generada por Spark",
-    )
+    deadline = time.time() + args.timeout
+    candle = None
+    attempt = 0
+    while candle is None:
+        remaining = deadline - time.time()
+        if remaining <= 0:
+            candle_consumer.close()
+            raise SystemExit(
+                f"[FALLO] timeout esperando vela generada por Spark "
+                f"({args.timeout}s, {attempt} intentos)"
+            )
+        attempt += 1
+        publish_candle_ticks(prod, minute)
+        try:
+            candle = wait_for(
+                candle_consumer,
+                lambda value: value.get("symbol") == "EURUSD"
+                and int(value.get("inicio", 0)) == minute,
+                min(20.0, remaining),
+                f"vela generada por Spark (intento {attempt})",
+            )
+        except SystemExit:
+            print(f"[..] intento {attempt}: la vela aun no aparece; reintentando")
     candle_consumer.close()
 
     if args.skip_orders:
