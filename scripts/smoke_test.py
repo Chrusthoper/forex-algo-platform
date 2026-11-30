@@ -62,9 +62,10 @@ def wait_for(cons: Consumer, predicate, timeout: float, label: str):
 
 
 def publish_window_ticks(prod: Producer, minute: int) -> None:
-    """Publica 10 ticks dentro del minuto cerrado que se quiere cerrar."""
+    """Publica ticks dentro del minuto indicado, sin adelantarse al reloj."""
+    now = now_ms()
     for index in range(10):
-        ts = minute + index * 5_000
+        ts = min(minute + index * 5_000, now)
         mid = 1.0850 + index * 0.00002
         send(
             prod,
@@ -103,21 +104,19 @@ def main(argv: list[str] | None = None) -> int:
     prod = producer(bootstrap)
     run_id = uuid.uuid4().hex[:8]
 
-    minute = floor_minute(now_ms()) - 120_000
-    # Spark arranca con STARTING_OFFSETS=latest y ventanas de 1 minuto con
-    # watermark de 10 s. El orden importa: los ticks de la ventana se publican
-    # PRIMERO, se deja que Spark los ingiera con el watermark bajo, y solo
-    # despues se envia un tick "ahora" que adelanta el watermark y cierra la
-    # ventana. Si ambos llegan en la misma tanda (o el tick actual primero), la
-    # ventana de prueba se descarta por tardia y el test falla sin que la
-    # plataforma tenga nada roto.
+    # La ventana de prueba es la del minuto EN CURSO. Con un feed vivo (sim o
+    # replay) el watermark de Spark va siempre por delante de la hora real, asi
+    # que una ventana pasada se descarta como tardia; una futura no existe. La
+    # del minuto actual se cierra sola al cruzar el reloj al siguiente, y los
+    # ticks que publica este bucle adelantan el watermark.
+    minute = floor_minute(now_ms())
     candle_consumer = consumer(bootstrap, [TOPIC_CANDLES], f"smoke-candles-{run_id}")
     deadline = time.time() + args.timeout
     candle = None
     attempt = 0
     while candle is None:
         remaining = deadline - time.time()
-        if remaining <= 45:
+        if remaining <= 20:
             candle_consumer.close()
             raise SystemExit(
                 f"[FALLO] timeout esperando vela generada por Spark "
@@ -125,20 +124,18 @@ def main(argv: list[str] | None = None) -> int:
             )
         attempt += 1
         publish_window_ticks(prod, minute)
-        # Dos ciclos del trigger (5 s) dejan que la ventana entre en el estado
-        # antes de adelantar el watermark.
-        time.sleep(12)
         publish_watermark_tick(prod)
         try:
             candle = wait_for(
                 candle_consumer,
                 lambda value: value.get("symbol") == "EURUSD"
                 and int(value.get("inicio", 0)) == minute,
-                min(30.0, remaining - 20),
+                min(25.0, remaining - 5),
                 f"vela generada por Spark (intento {attempt})",
             )
         except SystemExit:
             print(f"[..] intento {attempt}: la vela aun no aparece; reintentando")
+        time.sleep(2)
     candle_consumer.close()
 
     if args.skip_orders:

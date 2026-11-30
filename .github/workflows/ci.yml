@@ -82,7 +82,7 @@ jobs:
           done
 
       - name: Smoke test
-        run: docker compose run --rm --no-deps ingestor python scripts/smoke_test.py
+        run: docker compose run --rm --no-deps ingestor python scripts/smoke_test.py --timeout 200
 
       - name: Logs en caso de fallo
         if: failure()
