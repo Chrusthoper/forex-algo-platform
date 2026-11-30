@@ -131,16 +131,10 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     # Tick fresco para la cache de mercado del ejecutor + senal de prueba.
-    now = now_ms()
-    send(
-        prod,
-        TOPIC_TICKS,
-        {"symbol": "EURUSD", "bid": 1.08500, "ask": 1.08520, "timestamp": now},
-        "EURUSD",
-    )
-    prod.flush(5)
-    time.sleep(3)
-
+    # El ejecutor trabaja con posicion objetivo: si otro algoritmo ya tiene
+    # EURUSD abierto, un BUY con la misma direccion es un no-op
+    # (`no_position_change`, que no se publica). Se alternan BUY/SELL para que
+    # siempre haya un cambio de posicion respecto al estado actual.
     signal = {
         "id_algoritmo": "smoke_test",
         "symbol": "EURUSD",
@@ -149,23 +143,32 @@ def main(argv: list[str] | None = None) -> int:
         "timestamp": now_ms(),
     }
     orders_consumer = consumer(bootstrap, [TOPIC_ORDERS], f"smoke-orders-{run_id}")
-    for attempt in range(5):
+    for attempt in range(6):
+        now = now_ms()
+        send(
+            prod,
+            TOPIC_TICKS,
+            {"symbol": "EURUSD", "bid": 1.08500, "ask": 1.08520, "timestamp": now},
+            "EURUSD",
+        )
+        prod.flush(5)
+        time.sleep(2)
         signal["timestamp"] = now_ms()
+        signal["signal"] = "BUY" if attempt % 2 == 0 else "SELL"
         send(prod, TOPIC_SIGNALS, signal, "EURUSD")
         prod.flush(5)
         try:
-            wait_for(
+            order = wait_for(
                 orders_consumer,
                 lambda value: value.get("id_algoritmo") == "smoke_test",
                 15,
-                f"orden del ejecutor (intento {attempt + 1})",
+                f"orden del ejecutor (intento {attempt + 1}, {signal['signal']})",
             )
-            print("[OK] smoke test completo")
+            print(f"[OK] smoke test completo (estado={order.get('status')})")
             orders_consumer.close()
             return 0
         except SystemExit:
-            time.sleep(5)
-
+            print(f"[..] intento {attempt + 1}: sin orden del ejecutor; reintentando")
     orders_consumer.close()
     raise SystemExit("[FALLO] el ejecutor no proceso la senal de prueba")
 
