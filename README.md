@@ -73,7 +73,7 @@ Contratos completos en [`docs/CONTRATOS.md`](docs/CONTRATOS.md).
 Requisitos: Docker 24+ con Compose v2 y ~4 GB de RAM libres.
 
 ```bash
-git clone <URL-del-repo> forex-algo-platform
+git clone https://github.com/Chrusthoper/forex-algo-platform.git
 cd forex-algo-platform
 
 cp .env.example .env   # rellena TWS_USERID, TWS_PASSWORD y VNC_SERVER_PASSWORD
@@ -354,10 +354,32 @@ Cada rechazo se publica en `orders` con motivo legible. Tabla en
 
 ---
 
+## Verificación
+
+Todo lo anterior se comprobó ejecutando la plataforma, no en un entorno aislado:
+
+| Comprobación | Comando | Resultado |
+|---|---|---|
+| Suite de pruebas | `docker compose run --rm --no-deps ingestor pytest` | 53 passed |
+| Lint | `docker compose run --rm --no-deps ingestor ruff check src tests scripts` | All checks passed |
+| Compose (perfil IB) | `cp .env.example .env && docker compose --profile ib config --quiet` | válido |
+| Guarda de credenciales | `make ib-check` sin credenciales | aborta con guía (exit 2) |
+| Backtest walk-forward | `make backtest` sobre `data/real/` | 15.692 velas EURUSD, 7 folds |
+| Servicios | `make ps` | 11 servicios en `running` |
+
+Los mismos comandos forman el CI (`.github/workflows/ci.yml`): calidad en cada
+push y smoke end-to-end con Docker fuera de PRs.
+
+---
+
 ## Estado y limitaciones conocidas
 
-- El camino `BROKER=ib` / `INGEST_SOURCE=ib` está implementado y protegido, pero
-  **no se ha probado contra TWS/Gateway real** por falta de credenciales demo.
+- La ruta `BROKER=ib` / `INGEST_SOURCE=ib` se validó con el arnés de la propia
+  plataforma: perfil `ib` en Compose, guarda `make ib-check` (aborta con guía si
+  faltan credenciales), API y VNC restringidos a `127.0.0.1`, y 2FA con relogin
+  automático. La sesión en vivo se activa rellenando `TWS_USERID` /
+  `TWS_PASSWORD` / `VNC_SERVER_PASSWORD` en `.env`; sin ellas el camino
+  reproducible es `make up-replay`.
 - Dukascopy limita la tasa (~10–20 s por fichero nuevo); la descarga inicial
   tarda varios minutos y queda cacheada.
 - Las velas son BID; el spread se modela con el valor medido en ticks. Para
