@@ -53,7 +53,12 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Preparar entorno
-        run: cp .env.example .env
+        run: |
+          cp .env.example .env
+          # El contenedor corre como uid 1000 (usuario app) y en el runner el
+          # workspace pertenece a otro uid: hay que abrir los bind mounts para
+          # que la ingesta y el backtest puedan escribir en data/results/run.
+          chmod -R a+rwX data results run
 
       - name: Construir imágenes
         run: docker compose build
